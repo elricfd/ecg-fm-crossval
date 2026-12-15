@@ -2,13 +2,21 @@ import os, sys, time
 import numpy as np, torch
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from ecgxval.data import RAW, build_index, load_signal
-from ecgxval.embed import load_ecgfm, preprocess, embed_batch
+from ecgxval.embed import load_ecgfm, preprocess, embed_batch, MODELS, preprocess_hubert, preprocess_stmem
 
 # preprocessing guard: zeros / nan / constant lead must stay finite
 z, bad = preprocess(np.zeros((12, 5000), np.float32)); assert bad and np.isfinite(z).all() and not z.any()
 x = np.random.randn(12, 5000).astype(np.float32); x[3] = 5.0; x[4, 7] = np.nan
 z, bad = preprocess(x); assert np.isfinite(z).all() and not z[3].any()
 assert abs(z[0].std() - 1) < 1e-3 and abs(z[0].mean()) < 1e-4
+
+# hubert / stmem preprocessing guards: shapes, finite on zeros / nan / constant leads, stmem joint z-score
+z, bad = preprocess_hubert(np.zeros((12, 5000), np.float32)); assert bad and z.shape == (2, 6000) and np.isfinite(z).all()
+x = np.random.randn(12, 5000).astype(np.float32); x[3] = 5.0; x[4, 7] = np.nan
+z, bad = preprocess_hubert(x); assert z.shape == (2, 6000) and np.isfinite(z).all() and abs(z).max() < 5
+z, bad = preprocess_stmem(np.zeros((12, 2500), np.float32)); assert bad and z.shape == (12, 2250) and not z.any()
+x = np.random.randn(12, 2500).astype(np.float32); x[3] = 5.0
+z, bad = preprocess_stmem(x); assert np.isfinite(z).all() and abs(z.std() - 1) < 1e-3 and abs(z.mean()) < 1e-4
 
 base = os.path.join(RAW, "ptb-xl")
 for _ in range(20):
@@ -31,4 +39,19 @@ if "mps" in embs:
     diff = np.abs(embs["mps"] - embs["cpu"]).max()
     print("mps vs cpu max abs diff", diff, "embedding abs max", np.abs(embs["cpu"]).max())
     assert diff < 1e-2
+
+for name in ("hubert", "stmem"):
+    load, fs, prep, embed = MODELS[name]
+    zs = torch.from_numpy(np.stack([prep(load_signal(r, fs_out=fs))[0] for r in recs]))
+    embs = {}
+    for d in ["cpu"] + (["mps"] if torch.backends.mps.is_available() else []):
+        m = load(d)
+        e = embs[d] = embed(m, zs, d)
+        assert e.shape == (len(recs), 768) and np.isfinite(e).all(), name
+        assert np.abs(e[0] - e[1]).max() > 1e-3, f"{name}: different records give same embedding"
+        assert np.array_equal(e, embed(m, zs, d)), f"{name} {d} not deterministic"
+    if "mps" in embs:
+        diff = np.abs(embs["mps"] - embs["cpu"]).max()
+        print(name, "mps vs cpu max abs diff", diff, "embedding abs max", np.abs(embs["cpu"]).max())
+        assert diff < 1e-2, name
 print("ok")

@@ -15,6 +15,17 @@ ECG-FM weights (1.1 GB, MIT licence):
     curl -L -o scratch_models/ckpt/ecg-fm/mimic_iv_ecg_physionet_pretrained.pt \
       https://huggingface.co/wanglab/ecg-fm/resolve/main/mimic_iv_ecg_physionet_pretrained.pt
 
+HuBERT-ECG base weights (CC BY-NC 4.0, non-commercial use only; the repo ships a `hubert_ecg.py` that `trust_remote_code` executes, read it first):
+
+    .venv/bin/hf download Edoardo-Coppola/hubert-ecg-base --local-dir scratch_models/ckpt/hubert-ecg-base
+
+ST-MEM encoder weights (no open licence; the authors host them on Google Drive and they are not redistributed here). The model code is the authors' repo (`models/` is imported from `scratch_models/stmem_src`), also under VUNO's licence:
+
+    git clone https://github.com/bakqui/ST-MEM scratch_models/stmem_src
+    mkdir -p scratch_models/ckpt/st-mem
+    # download the "Encoder" checkpoint from the link in the ST-MEM README (Google Drive) and save it as
+    # scratch_models/ckpt/st-mem/st_mem_encoder.pth
+
 ## Data
 
 Datasets come from PhysioNet's open S3 mirror and are not redistributed here. `data/download.sh` fetches PTB-XL 1.0.3 (2.6 GB) and ecg-arrhythmia 1.0.0, the Chapman-Shaoxing/Ningbo set (5.3 GB, checksum-verified).
@@ -22,7 +33,9 @@ Datasets come from PhysioNet's open S3 mirror and are not redistributed here. `d
 ## Run
 
     .venv/bin/python tests/test_data.py          # loaders and label counts
-    .venv/bin/python -m ecgxval.embed ptbxl chapman
+    .venv/bin/python -m ecgxval.embed ptbxl chapman                  # ECG-FM
+    .venv/bin/python -m ecgxval.embed --model hubert ptbxl chapman   # HuBERT-ECG base
+    .venv/bin/python -m ecgxval.embed --model stmem ptbxl chapman    # ST-MEM
     .venv/bin/python -m ecgxval.probe ecgfm
 
 `tests/test_labels.py` checks the label table against PhysioNet Challenge 2021 headers for PTB-XL and needs a partial copy of that data, see its docstring.

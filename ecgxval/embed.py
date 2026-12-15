@@ -1,9 +1,29 @@
-"""frozen ECG-FM embeddings: 768-d per record, mean over time frames then over the two 5 s halves."""
-import os, sys, time
+"""frozen embeddings, one npy per model and dataset: data/emb/{model}_{dataset}.npy, row order = build_index(dataset).
+
+ecgfm   (default) 768-d: mean over time frames, then over the two 5 s halves of the 10 s record.
+hubert  HuBERT-ECG base, 768-d: mean of last_hidden_state over time (as their classification head pools),
+        then over the two non-overlapping 5 s halves (0-5 s, 5-10 s). Their evaluate.py TTA also uses two 5 s crops of 10 s.
+        preprocessing per hubert_ecg/utils.py ecg_preprocessing + dataset.py (github.com/Edoar-do/HuBERT-ECG):
+        500 Hz, FIR bandpass 0.05-47 Hz (151 taps, filtfilt), per-lead min-max to [-1, 1] over the 10 s record,
+        5 s crop, 12 leads flattened lead by lead (12*2500), scipy.signal.decimate by 5 -> 12*500 = 6000 samples.
+        lead order is the standard I..V6 (their repo does not fix it, data-specific). no attention mask (none for full crops).
+stmem   ST-MEM ViT-B/75, 768-d: forward_encoding (mean over leads and patch tokens, then final norm = the encoder output
+        their fine-tune head sits on). one 9 s window (2250 samples at 250 Hz) at offset 0.5 s (125 samples), the middle one
+        of the three equally spaced crops (offsets 0, 125, 250) in their eval_transforms. preprocessing per
+        configs/downstream/st_mem.yaml + util/transforms.py (github.com/bakqui/ST-MEM): 250 Hz, crop, Butterworth order 5
+        zero-phase highpass 0.67 Hz then lowpass 40 Hz, one z-score over the whole (12, T) array (axis -1, -2, not per lead).
+        signal resampled 500 -> 250 Hz by resample_poly in load_signal (they use FFT resample; filter at 40 Hz makes it immaterial).
+"""
+import argparse, os, sys, time
 import numpy as np, torch
+from scipy.signal import butter, decimate, firwin, filtfilt, sosfiltfilt
 from .data import ROOT, build_index, load_signal
 
-CKPT = os.path.join(os.path.dirname(__file__), "..", "scratch_models", "ckpt", "ecg-fm", "mimic_iv_ecg_physionet_pretrained.pt")
+CK = os.path.join(os.path.dirname(__file__), "..", "scratch_models")
+CKPT = os.path.join(CK, "ckpt", "ecg-fm", "mimic_iv_ecg_physionet_pretrained.pt")
+HUBERT_DIR = os.path.join(CK, "ckpt", "hubert-ecg-base")
+STMEM_SRC = os.path.join(CK, "stmem_src")
+STMEM_CKPT = os.path.join(CK, "ckpt", "st-mem", "st_mem_encoder.pth")
 
 
 def load_ecgfm(device="cpu"):
@@ -31,13 +51,72 @@ def preprocess(x):
     return z.astype(np.float32), bad
 
 
+def load_hubert(device="cpu"):
+    from transformers import AutoModel
+    model, info = AutoModel.from_pretrained(HUBERT_DIR, trust_remote_code=True, output_loading_info=True)
+    assert not info["missing_keys"] and not info["unexpected_keys"] and not info["mismatched_keys"], info
+    return model.to(device).eval()
+
+
+_HUBERT_FIR = firwin(151, [0.05, 47], pass_zero=False, fs=500)  # biosppy FIR: order 0.3*500 = 150 -> 151 taps
+
+
+def preprocess_hubert(x):
+    """x (12, 5000) mV at 500 Hz -> ((2, 6000) float32, bad). see module docstring."""
+    bad = (not np.isfinite(x).all()) or (not np.any(x))
+    x = np.nan_to_num(x.astype(np.float64))
+    x = filtfilt(_HUBERT_FIR, [1.0], x, axis=1)
+    mn, mx = x.min(1, keepdims=True), x.max(1, keepdims=True)
+    x = 2 * (x - mn) / (mx - mn + 1e-8) - 1
+    halves = [decimate(x[:, i:i + 2500].reshape(-1), 5) for i in (0, 2500)]
+    return np.stack(halves).astype(np.float32), bad
+
+
+@torch.no_grad()
+def embed_hubert(model, z, device):
+    """z (B, 2, 6000) -> (B, 768)"""
+    B = z.shape[0]
+    h = model(z.reshape(B * 2, -1).to(device)).last_hidden_state.mean(1)
+    return h.reshape(B, 2, -1).mean(1).float().cpu().numpy()
+
+
+def load_stmem(device="cpu"):
+    if STMEM_SRC not in sys.path: sys.path.insert(0, STMEM_SRC)
+    from models.encoder.st_mem_vit import st_mem_vit_base
+    enc = st_mem_vit_base(num_leads=12, seq_len=2250, patch_size=75)
+    r = enc.load_state_dict(torch.load(STMEM_CKPT, map_location="cpu", weights_only=True)["model"], strict=True)
+    assert not r.missing_keys and not r.unexpected_keys, r
+    return enc.to(device).eval()
+
+
+_ST_HP = butter(5, 0.67, btype="highpass", fs=250, output="sos")
+_ST_LP = butter(5, 40, btype="lowpass", fs=250, output="sos")
+
+
+def preprocess_stmem(x):
+    """x (12, 2500) mV at 250 Hz -> ((12, 2250) float32, bad). see module docstring."""
+    bad = (not np.isfinite(x).all()) or (not np.any(x))
+    x = np.nan_to_num(x.astype(np.float64))[:, 125:125 + 2250]
+    x = sosfiltfilt(_ST_LP, sosfiltfilt(_ST_HP, x))
+    sd = x.std()
+    z = (x - x.mean()) / sd if sd != 0 else np.zeros_like(x)
+    return z.astype(np.float32), bad
+
+
+@torch.no_grad()
+def embed_stmem(model, z, device):
+    """z (B, 12, 2250) -> (B, 768)"""
+    return model.forward_encoding(z.to(device)).float().cpu().numpy()
+
+
 class _DS(torch.utils.data.Dataset):
-    def __init__(self, paths): self.paths = paths
+    def __init__(self, paths, fs=500, prep=preprocess):
+        self.paths, self.fs, self.prep = paths, fs, prep
     def __len__(self): return len(self.paths)
     def __getitem__(self, i):
-        raw = load_signal(self.paths[i])
+        raw = load_signal(self.paths[i], fs_out=self.fs)
         bad = (not np.isfinite(raw).all()) or (not np.any(raw))
-        z, b = preprocess(raw)
+        z, b = self.prep(raw)
         return torch.from_numpy(z), bad or b
 
 
@@ -50,18 +129,26 @@ def embed_batch(model, z, device):
     return ((f[:B] + f[B:]) / 2).float().cpu().numpy()
 
 
+# name -> (loader, input fs, prep(raw) -> (array, bad), embed(model, batch, device))
+MODELS = {
+    "ecgfm": (load_ecgfm, 500, preprocess, embed_batch),
+    "hubert": (load_hubert, 500, preprocess_hubert, embed_hubert),
+    "stmem": (load_stmem, 250, preprocess_stmem, embed_stmem),
+}
+
+
 def embed_dataset(dataset, model_name="ecgfm", batch=64, device=None, workers=4):
     out = os.path.join(ROOT, "emb", f"{model_name}_{dataset}.npy")
     if os.path.exists(out):
         print("exists, skipping", out); return out
-    assert model_name == "ecgfm", model_name
+    load, fs, prep, embed = MODELS[model_name]
     device = device or ("mps" if torch.backends.mps.is_available() else "cpu")
     paths = list(build_index(dataset).record)
-    model = load_ecgfm(device)
-    dl = torch.utils.data.DataLoader(_DS(paths), batch_size=batch, num_workers=workers)
+    model = load(device)
+    dl = torch.utils.data.DataLoader(_DS(paths, fs, prep), batch_size=batch, num_workers=workers)
     res, nbad, done, t0, nxt = [], 0, 0, time.time(), 2000
     for z, bad in dl:
-        res.append(embed_batch(model, z, device)); nbad += int(bad.sum()); done += len(z)
+        res.append(embed(model, z, device)); nbad += int(bad.sum()); done += len(z)
         if done >= nxt:
             print(f"{dataset} {done}/{len(paths)} {done / (time.time() - t0):.1f} rec/s bad={nbad}", flush=True); nxt += 2000
     emb = np.concatenate(res).astype(np.float32)
@@ -72,5 +159,9 @@ def embed_dataset(dataset, model_name="ecgfm", batch=64, device=None, workers=4)
 
 
 if __name__ == "__main__":
-    for d in sys.argv[1:]:
-        embed_dataset(d)
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--model", default="ecgfm", choices=list(MODELS))
+    ap.add_argument("datasets", nargs="+")
+    a = ap.parse_args()
+    for d in a.datasets:
+        embed_dataset(d, a.model)
