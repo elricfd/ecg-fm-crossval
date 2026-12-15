@@ -1,5 +1,6 @@
 .venv/
-data/
+data/*
+!data/download.sh
 scratch_models/
 *.pt
 *.npy
