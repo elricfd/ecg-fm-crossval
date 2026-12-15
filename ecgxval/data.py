@@ -12,7 +12,10 @@ _LOWER = {l.lower(): i for i, l in enumerate(LEADS)}
 
 def _parse_header(path):
     lines = open(path).read().splitlines()
-    name, nsig, fs, n = lines[0].split()[:4]
+    head = lines[0].split()
+    if len(head) not in (4, 6) or head[0] != os.path.basename(path)[:-4] or not head[3].isdigit():
+        return None  # malformed record line, e.g. chapman JS01052, JS23074; 6 = with base date and time
+    name, nsig, fs, n = head[:4]
     leads = [l.split()[-1] for l in lines[1:1 + int(nsig)]]
     meta = {l[1:].split(":", 1)[0].strip(): l.split(":", 1)[1].strip() for l in lines if l.startswith("#") and ":" in l}
     age = pd.to_numeric(meta.get("Age"), errors="coerce")
@@ -38,7 +41,9 @@ def build_index(dataset, force=False):
         y = ptbxl_targets(db.scp_codes)
     elif dataset == "chapman":
         heas = sorted(glob.glob(os.path.join(RAW, "ecg-arrhythmia", "WFDBRecords", "*", "*", "*.hea")))
-        df = pd.DataFrame([_parse_header(h) for h in heas])
+        rows = [_parse_header(h) for h in heas]
+        print(f"chapman: skipped {rows.count(None)} malformed headers")
+        df = pd.DataFrame([r for r in rows if r])
         df["record"] = df["record"].map(os.path.abspath)
         y = snomed_targets(df.snomed)
     else:
@@ -52,7 +57,7 @@ def build_index(dataset, force=False):
 def load_signal(path, fs_out=500, seconds=10):
     """-> float32 (12, fs_out*seconds), standard lead order, mV"""
     r = wfdb.rdrecord(path[:-4] if path.endswith((".hea", ".mat")) else path)
-    x = r.p_signal.T.astype(np.float64)
+    x = np.nan_to_num(r.p_signal.T.astype(np.float64))  # 97 chapman records have short nan gaps
     idx = [_LOWER[n.lower()] for n in r.sig_name]  # KeyError on unknown lead name
     out = np.empty_like(x)
     out[idx] = x
