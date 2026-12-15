@@ -66,22 +66,22 @@ _HUBERT_FIR = firwin(151, [0.05, 47], pass_zero=False, fs=500)  # biosppy FIR: o
 
 
 def preprocess_hubert(x):
-    """x (12, 5000) mV at 500 Hz -> ((2, 6000) float32, bad). see module docstring."""
+    """x (12, 5000) mV at 500 Hz -> ((2, 6000) float32, bad); (12, 2500) gives (1, 6000). see module docstring."""
     bad = (not np.isfinite(x).all()) or (not np.any(x))
     x = np.nan_to_num(x.astype(np.float64))
     x = filtfilt(_HUBERT_FIR, [1.0], x, axis=1)
     mn, mx = x.min(1, keepdims=True), x.max(1, keepdims=True)
     x = 2 * (x - mn) / (mx - mn + 1e-8) - 1
-    halves = [decimate(x[:, i:i + 2500].reshape(-1), 5) for i in (0, 2500)]
+    halves = [decimate(x[:, i:i + 2500].reshape(-1), 5) for i in range(0, x.shape[1], 2500)]
     return np.stack(halves).astype(np.float32), bad
 
 
 @torch.no_grad()
 def embed_hubert(model, z, device):
-    """z (B, 2, 6000) -> (B, 768)"""
-    B = z.shape[0]
-    h = model(z.reshape(B * 2, -1).to(device)).last_hidden_state.mean(1)
-    return h.reshape(B, 2, -1).mean(1).float().cpu().numpy()
+    """z (B, nw, 6000) -> (B, 768)"""
+    B, nw = z.shape[:2]
+    h = model(z.reshape(B * nw, -1).to(device)).last_hidden_state.mean(1)
+    return h.reshape(B, nw, -1).mean(1).float().cpu().numpy()
 
 
 def load_stmem(device="cpu"):
@@ -114,11 +114,12 @@ def embed_stmem(model, z, device):
 
 
 class _DS(torch.utils.data.Dataset):
-    def __init__(self, paths, fs=500, prep=preprocess):
-        self.paths, self.fs, self.prep = paths, fs, prep
+    def __init__(self, paths, fs=500, prep=preprocess, pad_after=None, seconds=10):
+        self.paths, self.fs, self.prep, self.pad_after, self.seconds = paths, fs, prep, pad_after, seconds
     def __len__(self): return len(self.paths)
     def __getitem__(self, i):
-        raw = load_signal(self.paths[i], fs_out=self.fs)
+        raw = load_signal(self.paths[i], fs_out=self.fs, seconds=self.seconds)
+        if self.pad_after: raw[:, round(self.pad_after * self.fs):] = 0  # mimic a short code-test record after load_signal
         bad = (not np.isfinite(raw).all()) or (not np.any(raw))
         z, b = self.prep(raw)
         return torch.from_numpy(z), bad or b
@@ -126,11 +127,11 @@ class _DS(torch.utils.data.Dataset):
 
 @torch.no_grad()
 def embed_batch(model, z, device):
-    """z (B, 12, 5000) preprocessed -> (B, 768) numpy"""
-    B = z.shape[0]
-    halves = torch.cat([z[:, :, :2500], z[:, :, 2500:]]).to(device)
+    """z (B, 12, 5000) preprocessed -> (B, 768) numpy; (B, 12, 2500) = first window only"""
+    B, nw = z.shape[0], z.shape[2] // 2500
+    halves = torch.cat([z[:, :, i:i + 2500] for i in range(0, z.shape[2], 2500)]).to(device)
     f = model.extract_features(source=halves, padding_mask=None, mask=False)["x"].mean(1)
-    return ((f[:B] + f[B:]) / 2).float().cpu().numpy()
+    return f.reshape(nw, B, -1).mean(0).float().cpu().numpy()
 
 
 @torch.no_grad()
@@ -138,16 +139,16 @@ def embed_layers(model, z, device, layers=LAYERS):
     """same pooling as embed_batch for several taps in one pass -> (B, len(layers), 768).
     taps: "cnn" = post_extract_proj output (encoder input, before conv_pos and the encoder layer_norm), k = output of transformer layer k
     (post-LN encoder: layer 12 output is the final x, no extra norm, so L12 == embed_batch)."""
-    B, got, hs = z.shape[0], {}, []
+    B, nw, got, hs = z.shape[0], z.shape[2] // 2500, {}, []
     for t in layers:
         mod = model.post_extract_proj if t == "cnn" else model.encoder.layers[t - 1]
         hs.append(mod.register_forward_hook(lambda m, i, o, t=t: got.__setitem__(t, o if t == "cnn" else o[0].transpose(0, 1))))
     try:
-        model.extract_features(source=torch.cat([z[:, :, :2500], z[:, :, 2500:]]).to(device), padding_mask=None, mask=False)
+        model.extract_features(source=torch.cat([z[:, :, i:i + 2500] for i in range(0, z.shape[2], 2500)]).to(device), padding_mask=None, mask=False)
     finally:
         for h in hs: h.remove()
     f = torch.stack([got[t].mean(1) for t in layers], 1)
-    return ((f[:B] + f[B:]) / 2).float().cpu().numpy()
+    return f.reshape(nw, B, len(layers), -1).mean(0).float().cpu().numpy()
 
 
 @torch.no_grad()
@@ -155,10 +156,10 @@ def embed_layers_hubert(model, z, device, layers=LAYERS):
     """z (B, 2, 6000) -> (B, len(layers), 768), pooling as embed_hubert. taps index hidden_states: "cnn" = hidden_states[0] = encoder input
     (feature projection + conv positional embedding, then the encoder layer_norm; HuBERT-base is post-LN so this norm precedes block 1),
     k = output of transformer block k (hidden_states[12] is last_hidden_state exactly, no extra norm)."""
-    B = z.shape[0]
-    hs = model(z.reshape(B * 2, -1).to(device), output_hidden_states=True).hidden_states
+    B, nw = z.shape[:2]
+    hs = model(z.reshape(B * nw, -1).to(device), output_hidden_states=True).hidden_states
     f = torch.stack([hs[0 if t == "cnn" else t].mean(1) for t in layers], 1)
-    return f.reshape(B, 2, len(layers), -1).mean(1).float().cpu().numpy()
+    return f.reshape(B, nw, len(layers), -1).mean(1).float().cpu().numpy()
 
 
 @torch.no_grad()
@@ -192,9 +193,18 @@ MODELS = {
 }
 
 
-def embed_dataset(dataset, model_name="ecgfm", batch=64, device=None, workers=4, layers=None):
-    """layers (e.g. ["cnn", 2, 12], stmem "patch" instead of "cnn"): one pass, writes {model}-cnn_{dataset}.npy, {model}-L2_{dataset}.npy, ..."""
-    names = [f"{model_name}-{t if isinstance(t, str) else f'L{t}'}" for t in layers] if layers else [model_name]
+def test_rows(df):
+    """rows of the padding check (padcheck.py): ptb-xl fold 10, chapman shaoxing"""
+    return (df.strat_fold == 10).values if "strat_fold" in df else (df.site == "shaoxing").values
+
+
+def embed_dataset(dataset, model_name="ecgfm", batch=64, device=None, workers=4, layers=None, pad_after=None, w5=False, subset=False):
+    """pad_after (s): zero the signal after that time, outputs get the suffix -pad7 (7.336 s = 3668 samples at 500 Hz, what a 2934-sample
+    400 Hz code-test record is after load_signal). w5: first 5 s window only (ecgfm, hubert), normalised over those 5 s, suffix -w5.
+    subset: only test_rows, file holds just those rows. layers (e.g. ["cnn", 2, 12], stmem "patch" instead of "cnn"): one pass, writes {model}-cnn_{dataset}.npy, {model}-L2_{dataset}.npy, ..."""
+    sfx = (f"-pad{int(pad_after)}" if pad_after else "") + ("-w5" if w5 else "")
+    names = [f"{model_name}-{t if isinstance(t, str) else f'L{t}'}{sfx}" for t in layers] if layers else [model_name + sfx]
+    assert not w5 or model_name != "stmem", "stmem needs a 9 s window"
     outs = [os.path.join(ROOT, "emb", f"{n}_{dataset}.npy") for n in names]
     out = outs[0]
     if any(os.path.exists(o) for o in outs):
@@ -202,9 +212,10 @@ def embed_dataset(dataset, model_name="ecgfm", batch=64, device=None, workers=4,
     load, fs, prep, embed = MODELS[model_name]
     if layers: embed = lambda m, z, d: LAYER_FN[model_name](m, z, d, layers)
     device = device or ("mps" if torch.backends.mps.is_available() else "cpu")
-    paths = list(build_index(dataset).record)
+    df = build_index(dataset)
+    paths = list(df.record[test_rows(df)] if subset else df.record)
     model = load(device)
-    dl = torch.utils.data.DataLoader(_DS(paths, fs, prep), batch_size=batch, num_workers=workers)
+    dl = torch.utils.data.DataLoader(_DS(paths, fs, prep, pad_after, 5 if w5 else 10), batch_size=batch, num_workers=workers)
     res, nbad, done, t0, nxt = [], 0, 0, time.time(), 2000
     for z, bad in dl:
         res.append(embed(model, z, device)); nbad += int(bad.sum()); done += len(z)
@@ -222,9 +233,12 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", default="ecgfm", choices=list(MODELS))
     ap.add_argument("--layers", help='comma list, e.g. "cnn,2,4,6,8,10,12" (stmem: "patch" instead of "cnn")')
+    ap.add_argument("--pad-after", type=float, help="seconds; zero everything after (padding check)")
+    ap.add_argument("--first-window-only", action="store_true", help="ecgfm, hubert: embed only the first 5 s")
+    ap.add_argument("--subset", action="store_true", help="only ptb-xl fold 10 / chapman shaoxing rows")
     ap.add_argument("datasets", nargs="+")
     a = ap.parse_args()
     ly = [t if t == FIRST_TAP[a.model] else int(t) for t in a.layers.split(",")] if a.layers else None
     assert not ly or all(t == FIRST_TAP[a.model] or t in range(1, 13) for t in ly), f"bad --layers for {a.model}"
     for d in a.datasets:
-        embed_dataset(d, a.model, layers=ly)
+        embed_dataset(d, a.model, layers=ly, pad_after=a.pad_after, w5=a.first_window_only, subset=a.subset)

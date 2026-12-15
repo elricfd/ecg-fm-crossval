@@ -66,4 +66,16 @@ for name, first, shape in (("hubert", "cnn", (2, 2, 6000)), ("stmem", "patch", (
     e = LAYER_FN[name](m, zz, "cpu", [first, 6, 12])
     assert e.shape == (2, 3, 768) and np.isfinite(e).all(), name
     assert np.abs(e[:, 2] - MODELS[name][3](m, zz, "cpu")).max() < 1e-5 and np.abs(e[:, 0] - e[:, 1]).max() > 1e-3, name
+# first-window-only: a (B, 12, 2500) input equals the first half of a record with a copy as second half
+from ecgxval.embed import embed_hubert
+zz = torch.randn(2, 12, 2500); m = load_ecgfm("cpu")
+assert np.abs(embed_batch(m, zz, "cpu") - embed_batch(m, torch.cat([zz, zz], 2), "cpu")).max() < 1e-5
+m = MODELS["hubert"][0]("cpu"); zz = torch.randn(2, 1, 6000)
+assert np.abs(embed_hubert(m, zz, "cpu") - embed_hubert(m, torch.cat([zz, zz], 1), "cpu")).max() < 1e-5
+assert preprocess_hubert(np.random.randn(12, 2500))[0].shape == (1, 6000)
+# padding option zeroes everything after pad_after (500 Hz samples 3668 on, 250 Hz 1834 on)
+from ecgxval.embed import _DS
+for fs in (500, 250):
+    z, _ = _DS(recs[:1], fs, lambda x: (x, False), 7.336)[0]
+    assert z.shape[1] == 10 * fs and not z[:, 3668 * fs // 500:].any() and z[:, :3668 * fs // 500].any()
 print("ok")
