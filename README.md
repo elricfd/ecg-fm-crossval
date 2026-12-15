@@ -1,6 +1,6 @@
 # ecg-fm-crossval
 
-Independent cross-dataset external validation of open ECG foundation models. Each model is frozen, embeddings are extracted, and linear probes are fit on shared SNOMED-coded labels (11 rhythm and conduction labels, see `ecgxval/labels.py`). Probes are trained on one database and tested on others, to produce a reproducible table of out-of-distribution performance drop.
+Independent cross-dataset external validation of open ECG foundation models. Each model is frozen, embeddings are extracted, and linear probes are fit on shared SNOMED-coded labels (10 rhythm and conduction labels, see `ecgxval/labels.py`). Probes are trained on one database and tested on others, to produce a reproducible table of out-of-distribution performance drop.
 
 Status: work in progress: milestone 1 (PTB-XL -> Chapman, one model).
 
@@ -26,6 +26,10 @@ Datasets come from PhysioNet's open S3 mirror and are not redistributed here. `d
     .venv/bin/python -m ecgxval.probe ecgfm
 
 `tests/test_labels.py` checks the label table against PhysioNet Challenge 2021 headers for PTB-XL and needs a partial copy of that data, see its docstring.
+
+## Results
+
+`results/ecgfm_ptbxl_to_chapman.md` (PTB-XL fold 10, Chapman-Shaoxing and Chapman-Ningbo test sets).
 
 ## Known overlaps
 

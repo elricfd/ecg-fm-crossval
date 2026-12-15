@@ -5,14 +5,15 @@ except two deliberate deviations, both narrower than the challenge:
   SR: challenge also maps NORM to sinus rhythm (incl. records coded SBRAD); chapman SR is rhythm only
   PAC: challenge also maps SVARR (any supraventricular arrhythmia) to supraventricular premature beats
 any listed scp code counts as positive whatever its likelihood value (rhythm codes carry 0.0).
+AF_AFL: atrial fibrillation and flutter merged, because chapman's ningbo part codes fibrillation as flutter
+  (0 AF codes, 7615 AFL codes; byte-identical recordings are AF in shaoxing and AFL in ningbo)
 excluded: lbbb, chapman gives lbbb, left anterior and left posterior fascicular block the same code 164909002.
 """
 import ast
 import numpy as np
 
 LABELS = {  # name: (ptb-xl scp codes, chapman snomed codes)
-    "AF":    ({"AFIB"}, {"164889003"}),
-    "AFL":   ({"AFLT"}, {"164890007"}),
+    "AF_AFL": ({"AFIB", "AFLT"}, {"164889003", "164890007"}),
     "SR":    ({"SR"}, {"426783006"}),
     "SB":    ({"SBRAD"}, {"426177001"}),
     "STach": ({"STACH"}, {"427084000"}),

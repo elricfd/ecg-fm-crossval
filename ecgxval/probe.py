@@ -1,8 +1,9 @@
 """linear probes on frozen embeddings, ptb-xl -> chapman.
 train ptb-xl strat_fold 1-8, pick C per label by fold-9 auroc, refit scaler + probe on folds 1-9,
-test on fold 10 (in-distribution) and all of chapman (external).
+test on fold 10 (reference) and on chapman's shaoxing and ningbo parts (external).
+excluded as row masks: chapman byte-identical duplicates (first kept), age under 18 (both datasets); missing age kept.
 run: .venv/bin/python -m ecgxval.probe ecgfm"""
-import glob, os, sys, warnings
+import os, sys, warnings
 import numpy as np, pandas as pd
 from sklearn.exceptions import ConvergenceWarning
 from sklearn.linear_model import LogisticRegression
@@ -83,22 +84,50 @@ def run_probes(X, Y, tr, va, tests, names, n_boot=N_BOOT, seed=SEED):
     return pd.DataFrame(rows).reindex(columns=cols), boots, n_warn
 
 
-def add_drop(df, boots, ref, ext):
-    """per-label drop (ext minus ref) on the ext rows, plus MACRO rows over labels scored in both test sets.
-    the two test sets are independent samples, replicate b of one is differenced against replicate b of the other"""
-    a, b = (df[df.test_set == t].reset_index(drop=True) for t in (ref, ext))
-    both = (a.reported & b.reported).values
-    d = boots[ext] - boots[ref]
-    b["drop"] = np.where(both, b.auroc - a.auroc, np.nan)
-    b.loc[both, ["drop_lo", "drop_hi"]] = np.nanpercentile(d[:, both], [2.5, 97.5], axis=0).T
-    macro = []
-    for t, part in ((ref, a), (ext, b)):
-        m = boots[t][:, both].mean(1)
-        macro.append(dict(label="MACRO", test_set=t, n=part.n[0], reported=True,
-                          auroc=part.auroc[both].mean(), auroc_lo=np.nanpercentile(m, 2.5), auroc_hi=np.nanpercentile(m, 97.5)))
-    dm = d[:, both].mean(1)
-    macro[1].update(drop=b["drop"][both].mean(), drop_lo=np.nanpercentile(dm, 2.5), drop_hi=np.nanpercentile(dm, 97.5))
-    return pd.concat([a, b, pd.DataFrame(macro)], ignore_index=True).astype({"n_pos": "Int64"})
+def _macro(df, boots, ref, exts, name):
+    """macro rows over labels scored in ref and every ext: one row per test set, drop on ext rows (paired bootstrap).
+    independent test sets: replicate b of one is differenced against replicate b of the other"""
+    sets = [ref] + list(exts)
+    R = {t: df[df.test_set == t].reported.values for t in sets}
+    ok = np.logical_and.reduce(list(R.values()))
+    members = ",".join(df[df.test_set == ref].label[ok])
+    rows = []
+    for t in sets:
+        part = df[df.test_set == t]
+        m = boots[t][:, ok].mean(1)
+        r = dict(label=name, test_set=t, n=part.n.iloc[0], reported=True, members=members, auroc=part.auroc.values[ok].mean(),
+                 auroc_lo=np.nanpercentile(m, 2.5), auroc_hi=np.nanpercentile(m, 97.5))
+        if t != ref:
+            d = (boots[t] - boots[ref])[:, ok].mean(1)
+            r.update(drop=r["auroc"] - rows[0]["auroc"], drop_lo=np.nanpercentile(d, 2.5), drop_hi=np.nanpercentile(d, 97.5))
+        rows.append(r)
+    return rows
+
+
+def add_drop(df, boots, ref, exts):
+    """per-label drop (ext minus ref) on each ext's rows for labels scored in both, plus macro rows: MACRO:<ext> over labels
+    scored in ref and that ext (ref and ext rows), MACRO:all over labels scored in ref and all exts (when more than one)"""
+    df = df.copy()
+    df[["drop", "drop_lo", "drop_hi"]] = np.nan
+    a = df[df.test_set == ref]
+    for e in exts:
+        ix = df.index[df.test_set == e]
+        both = (a.reported.values & df.loc[ix, "reported"].values)
+        d = boots[e] - boots[ref]
+        df.loc[ix[both], "drop"] = df.loc[ix[both], "auroc"].values - a.auroc.values[both]
+        df.loc[ix[both], ["drop_lo", "drop_hi"]] = np.nanpercentile(d[:, both], [2.5, 97.5], axis=0).T
+    macro = [r for e in exts for r in _macro(df, boots, ref, [e], f"MACRO:{e}")]
+    if len(exts) > 1:
+        macro += _macro(df, boots, ref, exts, "MACRO:all")
+    return pd.concat([df, pd.DataFrame(macro)], ignore_index=True).astype({"n_pos": "Int64"})
+
+
+def macro_agesex(df):
+    """fill agesex_auroc on macro rows: mean over that row's member labels in the same test set"""
+    for i in df.index[df.label.str.startswith("MACRO")]:
+        m = df.members[i].split(",")
+        df.loc[i, "agesex_auroc"] = df[(df.test_set == df.test_set[i]) & df.label.isin(m)].agesex_auroc.mean()
+    return df
 
 
 def demographics(df, age_fill):
@@ -114,51 +143,70 @@ def _num(v):
     return "n/a" if pd.isna(v) else f"{v:.3f}"
 
 
-def write_md(df, path, model, ref, ext, n_warn, info):
-    a, b = (df[df.test_set == t].set_index("label") for t in (ref, ext))
-    labels = [l for l in a.index if l != "MACRO"]
-    both = [l for l in labels if a.reported[l] and b.reported[l]]
-    L = [f"# {model} linear probes: PTB-XL -> Chapman-Shaoxing/Ningbo", "",
+def write_md(df, path, model, ref, exts, n_warn, info):
+    sets = [ref] + list(exts)
+    isM = df.label.str.startswith("MACRO")
+    T = {t: df[(df.test_set == t) & ~isM].set_index("label") for t in sets}
+    M = {t: df[(df.test_set == t) & isM].set_index("label") for t in sets}
+    labels = list(T[ref].index)
+    mk = [f"MACRO:{e}" for e in exts] + (["MACRO:all"] if len(exts) > 1 else [])
+    inc = lambda k: sets if k == "MACRO:all" else [ref, k[6:]]
+    ex = info["excl"]
+    L = [f"# {model} linear probes: PTB-XL -> Chapman (Shaoxing, Ningbo)", "",
          f"Frozen {model} embeddings, one logistic regression per label on standardised features. Train: PTB-XL folds 1-8; "
-         f"C per label from {CS} by fold-9 AUROC; scaler and probe refit on folds 1-9. Test: PTB-XL fold 10 "
-         f"(n={a.n[labels[0]]}, {info['n_test_patients']} patients) and all indexed Chapman records (n={b.n[labels[0]]} of "
-         f"{info['n_chapman_headers']} headers on disk). "
-         f"95% CI: percentile bootstrap, {N_BOOT} resamples of the test set (patients for PTB-XL; records for Chapman, which has no "
-         f"patient ids), probe held fixed. A label is scored on a test set only with at least {MIN_POS} positives there. "
-         f"drop = Chapman minus PTB-XL AUROC. age+sex = logistic regression on age and sex alone, same splits. "
-         f"Convergence warnings: {n_warn}.", "",
-         "| label | C | PTB-XL n_pos (prev) | AUROC [95% CI] | AUPRC | age+sex | Chapman n_pos (prev) | AUROC [95% CI] | AUPRC | age+sex | drop [95% CI] |",
-         "|---|---|---|---|---|---|---|---|---|---|---|"]
+         f"C per label from {CS} by fold-9 AUROC; scaler and probe refit on folds 1-9. Test sets: "
+         + ", ".join(f"{t} (n={T[t].n.iloc[0]})" for t in sets) + ". "
+         f"95% CI: percentile bootstrap, {N_BOOT} resamples (patients for PTB-XL, records for Chapman), probe fixed; drop = external minus "
+         f"{ref} AUROC, CI from paired bootstrap replicates. A label is scored on a test set with at least {MIN_POS} positives there. "
+         f"age+sex = logistic regression on age and sex alone, same splits. Convergence warnings: {n_warn}.", "",
+         f"Exclusions (row masks, embeddings untouched): PTB-XL {ex['ptbxl']['n']} records, {ex['ptbxl']['age_lt18']} aged under 18 removed. "
+         f"Chapman {ex['chapman']['n']} records, {ex['chapman']['dup']} byte-identical duplicates of an earlier record removed (first kept), "
+         f"{ex['chapman']['age_lt18']} aged under 18 removed, {ex['chapman']['removed']} removed in total. "
+         f"Records with missing age are kept (PTB-XL {ex['ptbxl']['missing_age']}, anonymised over 89; Chapman {ex['chapman']['missing_age']}); "
+         f"age+sex fills them with 90 (PTB-XL) or the training median (Chapman).", "",
+         "| label | " + " | ".join(f"{t} n_pos | AUROC [CI] | age+sex" for t in sets) + " | " + " | ".join(f"drop {e}" for e in exts) + " |",
+         "|---|" + "---|" * (3 * len(sets) + len(exts))]
     for l in labels:
-        ra, rb = a.loc[l], b.loc[l]
-        L.append(f"| {l} | {ra.C:g} | {ra.n_pos} ({ra.prevalence:.1%}) | {_ci(ra)} | {_num(ra.auprc)} | {_num(ra.agesex_auroc)} | "
-                 f"{rb.n_pos} ({rb.prevalence:.1%}) | {_ci(rb)} | {_num(rb.auprc)} | {_num(rb.agesex_auroc)} | {_ci(rb, 'drop')} |")
-    ma, mb = a.loc["MACRO"], b.loc["MACRO"]
-    L.append(f"| macro ({len(both)} labels) | | | {_ci(ma)} | | {_num(ma.agesex_auroc)} | | {_ci(mb)} | | {_num(mb.agesex_auroc)} | {_ci(mb, 'drop')} |")
-    sets = (("PTB-XL fold 10", a), ("Chapman", b))
-    drops = b.loc[both, "drop"].sort_values()
-    down = [f"{l} ({v:+.3f})" for l, v in drops.items() if v < 0]
-    up = [f"{l} ({v:+.3f})" for l, v in drops.items() if v > 0]
-    weak = [f"{l} on {name} ({p.auroc[l]:.3f} vs {p.agesex_auroc[l]:.3f})" for name, p in sets for l in labels
-            if p.reported[l] and p.auroc[l] <= p.agesex_auroc[l]]
-    ratio = (b.prevalence[labels] / a.prevalence[labels]).astype(float)
-    far = [f"{l} ({a.prevalence[l]:.1%} vs {b.prevalence[l]:.1%})" for l in labels if not 0.2 <= ratio[l] <= 5]
-    skipped = [f"{l} on {name} ({p.n_pos[l]} positives)" for name, p in sets for l in labels if not p.reported[l]]
-    (n_sx, af_sx, afl_sx), (n_nb, af_nb, afl_nb) = info["af_by_source"]
-    L += ["", "AUPRC depends on prevalence: read it against the prevalence in the same row, not across datasets.", "",
-          f"Macro AUROC over the {len(both)} labels scored in both test sets is {_ci(ma)} on PTB-XL fold 10 and {_ci(mb)} on Chapman, "
-          f"a difference of {_ci(mb, 'drop')}.",
-          f"{len(down)} of {len(both)} labels score lower on Chapman, most for {', '.join(down[:3]) or 'none'}"
-          + ("; higher: " + ", ".join(up) + "." if up else "."),
-          f"Age and sex alone give macro AUROC {_num(ma.agesex_auroc)} on PTB-XL fold 10 and {_num(mb.agesex_auroc)} on Chapman over the same labels"
-          + ("; probe AUROC is not above age+sex AUROC for " + ", ".join(weak) + "." if weak else "; the probe beats them for every scored label."),
-          ("Not scored: " + "; ".join(skipped) + ". " if skipped else "")
-          + ("Prevalence differs more than fivefold between the test sets for " + ", ".join(far) + "." if far else
-             "No label's prevalence differs more than fivefold between the test sets."),
-          f"Chapman's Ningbo part (records after JS10646, n={n_nb}) has {af_nb} AF-coded and {afl_nb} AFL-coded records, the Shaoxing part "
-          f"(n={n_sx}) {af_sx} and {afl_sx}, so the AF and AFL rows on Chapman are confounded by how the two sources code fibrillation and flutter.",
-          *PRETRAIN_NOTE.get(model, [])]
+        L.append(f"| {l} | " + " | ".join(f"{T[t].n_pos[l]} | {_ci(T[t].loc[l])} | {_num(T[t].agesex_auroc[l])}" for t in sets)
+                 + " | " + " | ".join(_ci(T[e].loc[l], "drop") for e in exts) + " |")
+    for k in mk:
+        name = "all three" if k == "MACRO:all" else f"{ref} + {k[6:]}"
+        cells = []
+        for t in sets:
+            cells += ["", _ci(M[t].loc[k]), _num(M[t].agesex_auroc[k])] if t in inc(k) else ["", "", ""]
+        cells += [_ci(M[e].loc[k], "drop") if e in inc(k) else "" for e in exts]
+        L.append(f"| macro, {name} ({len(M[ref].members[k].split(','))} labels) | " + " | ".join(cells) + " |")
+
+    A = M[ref].loc["MACRO:all"] if "MACRO:all" in M[ref].index else None
+    pair = lambda e: M[e].loc[f"MACRO:{e}"]
+    wk = lambda e: ", ".join(f"{l} ({T[e]["drop"][l]:+.3f})" for l in T[e]["drop"].dropna().sort_values().index[:3])
+    S = []
+    S.append("Macro AUROC over labels scored in all three test sets is " + ", ".join(f"{_ci(M[t].loc['MACRO:all'])} on {t}" for t in sets)
+             + "." if A is not None else "")
+    S.append("Macro drop vs " + ref + ": " + "; ".join(f"{e} {_ci(pair(e), 'drop')} over {len(pair(e).members.split(','))} labels" for e in exts) + ".")
+    S.append("Largest per-label drops: " + "; ".join(f"{e}: {wk(e)}" for e in exts) + ".")
+    if len(exts) == 2:
+        a, b = exts
+        both = T[a].auroc.notna() & T[b].auroc.notna()
+        gap = (T[a].auroc - T[b].auroc)[both]
+        big = [f"{l} ({gap[l]:+.3f}, {a} minus {b})" for l in gap.index if abs(gap[l]) > 0.1]
+        S.append("Labels where the two Chapman sites differ by more than 0.1 AUROC: " + (", ".join(big) if big else "none") + ".")
+    weak = [f"{l} on {t}" for t in sets for l in labels if T[t].reported[l] and T[t].auroc[l] <= T[t].agesex_auroc[l]]
+    S.append("Age and sex alone give macro AUROC " + ", ".join(f"{_num(M[t].agesex_auroc[mk[-1]])} on {t}" for t in sets)
+             + " over the same labels" + ("; probe AUROC is not above age+sex for " + ", ".join(weak) + "." if weak else "; the probe beats them for every scored label."))
+    skipped = [f"{l} on {t} ({T[t].n_pos[l]} positives)" for t in sets for l in labels if not T[t].reported[l]]
+    S.append("AF and AFL are merged into AF_AFL because Chapman's Ningbo part codes AF as flutter."
+             + (" Not scored: " + "; ".join(skipped) + "." if skipped else ""))
+    L += [""] + [x for x in S if x] + PRETRAIN_NOTE.get(model, [])
     open(path, "w").write("\n".join(L) + "\n")
+
+
+def _excl(d, dup=None):
+    """row masks for one dataset -> keep mask and per-rule counts; age under 18 out, missing age kept, dup = bool array"""
+    young = (d.age < 18).values
+    dup = np.zeros(len(d), bool) if dup is None else dup
+    return ~(young | dup), dict(n=len(d), dup=int(dup.sum()), age_lt18=int(young.sum()), removed=int((young | dup).sum()),
+                                 missing_age=int(d.age.isna().sum()))
 
 
 def main(model="ecgfm"):
@@ -166,38 +214,35 @@ def main(model="ecgfm"):
     Xp, Xc = (np.load(os.path.join(ROOT, "emb", f"{model}_{d}.npy")).astype(np.float64) for d in ("ptbxl", "chapman"))
     assert len(Xp) == len(pt) and len(Xc) == len(ch), (Xp.shape, len(pt), Xc.shape, len(ch))
     assert np.isfinite(Xp).all() and np.isfinite(Xc).all(), "non-finite embeddings"
-    tr, va, te = (pt.strat_fold <= 8).values, (pt.strat_fold == 9).values, (pt.strat_fold == 10).values
+    kp, ep = _excl(pt)
+    kc, ec = _excl(ch, ch.sha256.duplicated().values)  # keep first in index order
+    excl = dict(ptbxl=ep, chapman=ec)
+    for d, e in excl.items():
+        print(f"{d}: {e['n']} records, removed {e['removed']} (duplicates {e['dup']}, age<18 {e['age_lt18']}), kept with missing age {e['missing_age']}")
+    tr, va, te = ((pt.strat_fold <= 8).values & kp), ((pt.strat_fold == 9).values & kp), ((pt.strat_fold == 10).values & kp)
     pid = pt.patient_id.values
     assert not set(pid[tr | va]) & set(pid[te]), "patients shared between folds 1-9 and fold 10"
     assert not set(pid[tr]) & set(pid[va]), "patients shared between folds 1-8 and fold 9"
     Yp, Yc = pt[NAMES].values, ch[NAMES].values
-    ref, ext = "ptbxl_fold10", "chapman"
-    df, boots, n_warn = run_probes(Xp, Yp, tr, va, {ref: (Xp[te], Yp[te], pid[te]), ext: (Xc, Yc, None)}, NAMES)
-    df = add_drop(df, boots, ref, ext)
+    ref = "ptbxl_fold10"
+    cm = {f"chapman_{s}": ((ch.site == s).values & kc) for s in ("shaoxing", "ningbo")}
+    exts = list(cm)
+    df, boots, n_warn = run_probes(Xp, Yp, tr, va, {ref: (Xp[te], Yp[te], pid[te]), **{t: (Xc[m], Yc[m], None) for t, m in cm.items()}}, NAMES)
+    df = add_drop(df, boots, ref, exts)
 
     # data.py blanks ptb-xl's anonymised age (over 89), so 90 there; chapman gaps get the training median
     Dp, Dc = demographics(pt, 90), demographics(ch, pt.age[tr | va].median())
-    base, _, base_warn = run_probes(Dp, Yp, tr, va, {ref: (Dp[te], Yp[te], None), ext: (Dc, Yc, None)}, NAMES, n_boot=0)
+    base, _, base_warn = run_probes(Dp, Yp, tr, va, {ref: (Dp[te], Yp[te], None), **{t: (Dc[m], Yc[m], None) for t, m in cm.items()}}, NAMES, n_boot=0)
     df = df.merge(base[["label", "test_set", "auroc"]].rename(columns={"auroc": "agesex_auroc"}), on=["label", "test_set"], how="left")
-    both = df[df.reported & (df.label != "MACRO")].groupby("label").test_set.nunique() == 2
-    for t in (ref, ext):
-        df.loc[(df.label == "MACRO") & (df.test_set == t), "agesex_auroc"] = \
-            df[(df.test_set == t) & df.label.isin(both.index[both])].agesex_auroc.mean()
+    df = macro_agesex(df)
     df.insert(0, "model", model)
 
     os.makedirs(RESULTS, exist_ok=True)
     out = os.path.join(RESULTS, f"{model}_ptbxl_to_chapman")
     df.to_csv(out + ".csv", index=False)
-    # ecg-arrhythmia = chapman-shaoxing (records up to JS10646) + ningbo
-    nb = ch.record.str[-5:].astype(int).values > 10646
-    info = dict(n_test_patients=len(set(pid[te])),
-                n_chapman_headers=len(glob.glob(os.path.join(RAW, "ecg-arrhythmia", "WFDBRecords", "*", "*", "*.hea"))),
-                af_by_source=[(int(m.sum()), int(ch.AF[m].sum()), int(ch.AFL[m].sum())) for m in (~nb, nb)])
-    write_md(df, out + ".md", model, ref, ext, n_warn, info)
+    write_md(df, out + ".md", model, ref, exts, n_warn, dict(excl=excl))
     print(df.drop(columns="model").to_string(index=False, float_format=lambda v: f"{v:.4g}"))
-    print(f"rows ptbxl {len(pt)} (train {tr.sum()}, val {va.sum()}, test {te.sum()}), chapman {len(ch)}; patient overlap 0; embeddings finite")
-    print(f"identical embedding rows: ptbxl {len(Xp) - len(np.unique(Xp, axis=0))}, chapman {len(Xc) - len(np.unique(Xc, axis=0))}")
-    print(f"chapman missing age {int(ch.age.isna().sum())}, missing sex {int(ch.sex.isna().sum())}")
+    print(f"rows ptbxl {len(pt)} (train {tr.sum()}, val {va.sum()}, test {te.sum()}), chapman {len(ch)} " + ", ".join(f"{t} {m.sum()}" for t, m in cm.items()))
     print(f"convergence warnings: probes {n_warn}, age+sex {base_warn}")
     print("wrote", out + ".csv", out + ".md")
 

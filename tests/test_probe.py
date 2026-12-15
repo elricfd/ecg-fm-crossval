@@ -2,7 +2,7 @@
 import os, sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import numpy as np, pandas as pd
-from ecgxval.probe import MIN_POS, add_drop, boot_aurocs, demographics, run_probes
+from ecgxval.probe import MIN_POS, add_drop, macro_agesex, boot_aurocs, demographics, run_probes
 
 rng = np.random.default_rng(0)
 NAMES = ["sep", "rand", "rare"]
@@ -22,9 +22,10 @@ fold = np.arange(len(X)) % 10
 tr, va = fold < 8, fold == 8
 Xa, Ya = make(2000, rare_pos=MIN_POS - 1)
 Xb, Yb = make(3000, shift=0.3)
-tests = {"a": (Xa, Ya, np.arange(len(Xa)) // 2), "b": (Xb, Yb, None)}
+Xc, Yc = make(2500, shift=0.6)
+tests = {"a": (Xa, Ya, np.arange(len(Xa)) // 2), "b": (Xb, Yb, None), "c": (Xc, Yc, None)}
 df, boots, n_warn = run_probes(X, Y, tr, va, tests, NAMES, n_boot=200)
-out = add_drop(df, boots, "a", "b")
+out = add_drop(df, boots, "a", ["b", "c"])
 r = out.set_index(["label", "test_set"])
 
 assert n_warn == 0, n_warn
@@ -40,19 +41,27 @@ assert (rep.auroc_lo <= rep.auroc).all() and (rep.auroc <= rep.auroc_hi).all() a
 rare = r.loc[("rare", "a")]
 assert not rare.reported and rare.n_pos == MIN_POS - 1 and rare.prevalence == (MIN_POS - 1) / len(Xa)
 assert np.isnan([rare.auroc, rare.auroc_lo, rare.auprc]).all() and np.isnan(boots["a"][:, 2]).all()
-assert r.reported["rare", "b"] and r.auroc["rare", "b"] > 0.95
-assert np.isnan(r["drop"]["rare", "b"])  # no drop without both sides
+for t in "bc":
+    assert r.reported["rare", t] and r.auroc["rare", t] > 0.95
+    assert np.isnan(r["drop"]["rare", t])  # no drop without both sides
 
-# macro and drop cover only labels scored in both test sets
+# macro and drop cover only labels scored in both (MACRO:b, MACRO:c) or in all (MACRO:all) test sets
 both = ["sep", "rand"]
-for t in tests:
-    assert np.isclose(r.auroc["MACRO", t], np.mean([r.auroc[l, t] for l in both]))
-    assert r.auroc_lo["MACRO", t] <= r.auroc["MACRO", t] <= r.auroc_hi["MACRO", t]
-for l in both:
-    assert np.isclose(r["drop"][l, "b"], r.auroc[l, "b"] - r.auroc[l, "a"])
-    assert r.drop_lo[l, "b"] <= r["drop"][l, "b"] <= r.drop_hi[l, "b"]
-assert np.isclose(r["drop"]["MACRO", "b"], r.auroc["MACRO", "b"] - r.auroc["MACRO", "a"])
-assert r.drop_lo["MACRO", "b"] <= r["drop"]["MACRO", "b"] <= r.drop_hi["MACRO", "b"]
+for e in "bc":
+    for t in ("a", e):
+        assert np.isclose(r.auroc[f"MACRO:{e}", t], np.mean([r.auroc[l, t] for l in both]))
+        assert r.auroc_lo[f"MACRO:{e}", t] <= r.auroc[f"MACRO:{e}", t] <= r.auroc_hi[f"MACRO:{e}", t]
+    for l in both:
+        assert np.isclose(r["drop"][l, e], r.auroc[l, e] - r.auroc[l, "a"])
+        assert r.drop_lo[l, e] <= r["drop"][l, e] <= r.drop_hi[l, e]
+    k = f"MACRO:{e}"
+    assert np.isclose(r["drop"][k, e], r.auroc[k, e] - r.auroc[k, "a"])
+    assert r.drop_lo[k, e] <= r["drop"][k, e] <= r.drop_hi[k, e]
+assert out[out.label == "MACRO:all"].test_set.tolist() == ["a", "b", "c"]
+assert np.isclose(r["drop"]["MACRO:all", "c"], r.auroc["MACRO:all", "c"] - r.auroc["MACRO:all", "a"])
+out["agesex_auroc"] = np.where(out.label == "sep", 0.8, 0.6)
+out = macro_agesex(out)
+assert np.isclose(out[(out.label == "MACRO:b") & (out.test_set == "a")].agesex_auroc.iloc[0], 0.7)
 
 # same seed, same numbers
 df2, boots2, _ = run_probes(X, Y, tr, va, tests, NAMES, n_boot=200)

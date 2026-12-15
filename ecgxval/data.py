@@ -1,5 +1,5 @@
 """index + loader for ptb-xl 1.0.3 and chapman-shaoxing/ningbo (physionet ecg-arrhythmia 1.0.0)."""
-import glob, os
+import glob, hashlib, os
 import numpy as np, pandas as pd, wfdb
 from .labels import NAMES, ptbxl_targets, snomed_targets
 from scipy.signal import resample_poly
@@ -45,6 +45,8 @@ def build_index(dataset, force=False):
         print(f"chapman: skipped {rows.count(None)} malformed headers")
         df = pd.DataFrame([r for r in rows if r])
         df["record"] = df["record"].map(os.path.abspath)
+        df["site"] = np.where(df.record.str[-5:].astype(int) <= 10646, "shaoxing", "ningbo")  # ningbo = records after JS10646
+        df["sha256"] = [hashlib.sha256(open(r + ".mat", "rb").read()).hexdigest() for r in df.record]
         y = snomed_targets(df.snomed)
     else:
         raise ValueError(dataset)
