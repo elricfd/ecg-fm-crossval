@@ -26,4 +26,4 @@ Largest per-label drops: chapman_shaoxing: PVC (-0.182), PAC (-0.136), SB (-0.10
 Labels where the two Chapman sites differ by more than 0.1 AUROC: none.
 Age and sex alone give macro AUROC 0.681 on ptbxl_fold10, 0.659 on chapman_shaoxing, 0.664 on chapman_ningbo over the same labels; the probe beats them for every scored label.
 AF and AFL are merged into AF_AFL because Chapman's Ningbo part codes AF as flutter. Not scored: SA on chapman_shaoxing (0 positives); LVH on chapman_shaoxing (15 positives).
-ECG-FM was pretrained, without labels, on data that includes PTB-XL and Chapman recordings, so Chapman is not unseen data for this model: the drop reflects label and population shift for the probe, with the encoder already exposed to both sources.
+ECG-FM was pretrained, without labels, on PTB-XL, Chapman/Ningbo (via PhysioNet Challenge 2021 data) and MIMIC-IV-ECG, so neither test set is unseen data for this model: the drop reflects label and population shift for the probe, with the encoder already exposed to both sources.

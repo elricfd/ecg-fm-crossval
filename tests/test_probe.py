@@ -2,7 +2,7 @@
 import os, sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import numpy as np, pandas as pd
-from ecgxval.probe import MIN_POS, add_drop, macro_agesex, boot_aurocs, demographics, run_probes
+from ecgxval.probe import MIN_POS, add_drop, macro_agesex, boot_aurocs, demographics, resamples, run_probes
 
 rng = np.random.default_rng(0)
 NAMES = ["sep", "rand", "rare"]
@@ -74,6 +74,15 @@ yy, ss, g = np.repeat(y, 10)[:, None], np.repeat(s, 10)[:, None], np.repeat(np.a
 width = lambda b: np.subtract(*np.percentile(b, [97.5, 2.5]))
 wg, wr = width(boot_aurocs(yy, ss, g, 300)), width(boot_aurocs(yy, ss, None, 300))
 assert 2.3 < wg / wr < 4.2, wg / wr
+
+# resample indices depend only on n, groups, seed: identical across models; macro differences are then paired
+g2 = np.arange(len(Xa)) // 2
+assert all(np.array_equal(i, j) for i, j in zip(resamples(len(Xa), g2, 20, [0, 0]), resamples(len(Xa), g2, 20, [0, 0])))
+assert not np.array_equal(next(resamples(50, None, 1, [0, 0])), next(resamples(50, None, 1, [0, 1])))
+Xm, Ym = make(4000)  # a second 'model': other features, same rows and seed
+dfm, bm, _ = run_probes(Xm, Ym, tr, va, {"a": (Xm[:len(Xa)], Ya, g2)}, NAMES, n_boot=50)
+dfn, bn, _ = run_probes(Xm * 2 + 1, Ym, tr, va, {"a": (Xm[:len(Xa)] * 2 + 1, Ya, g2)}, NAMES, n_boot=50)
+assert np.allclose(bm["a"], bn["a"], equal_nan=True)  # monotone transform of features, same indices -> identical replicates
 
 # missing demographics are filled, known ones kept
 D = demographics(pd.DataFrame(dict(age=[50.0, np.nan], sex=["F", None])), 62)

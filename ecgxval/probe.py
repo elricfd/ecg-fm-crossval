@@ -18,9 +18,15 @@ MIN_POS = 20  # fewer positives in a test set: label not scored there
 N_BOOT = 1000
 SEED = 0
 RESULTS = os.path.normpath(os.path.join(ROOT, "..", "results"))
-PRETRAIN_NOTE = {"ecgfm": ["ECG-FM was pretrained, without labels, on data that includes PTB-XL and Chapman recordings, so Chapman is not "
-                           "unseen data for this model: the drop reflects label and population shift for the probe, with the encoder "
-                           "already exposed to both sources."]}
+PRETRAIN_NOTE = {
+    "ecgfm": "ECG-FM was pretrained, without labels, on PTB-XL, Chapman/Ningbo (via PhysioNet Challenge 2021 data) and MIMIC-IV-ECG, so neither test set is unseen data for this model: the drop reflects label and population shift for the probe, with the encoder already exposed to both sources.",
+    "hubert": "HuBERT-ECG (medRxiv 2024.11.14.24317328, v July 2025) was pretrained, without labels, on PTB-XL, Chapman, Ningbo, CODE, CPSC, PTB, Georgia, Hefei, SPH and MIMIC-IV-ECG, so neither test set is unseen data for this model.",
+    "stmem": "ST-MEM was pretrained, without labels, on Chapman, Ningbo and CODE-15 and not on PTB-XL: Chapman is seen data and the PTB-XL training and test records are not.",
+}
+# pretraining overlap, model -> dataset -> seen (datasets not listed in the sources above are shown as not listed)
+SEEN = {"ecgfm": {"PTB-XL", "Chapman", "Ningbo", "MIMIC-IV-ECG"},
+        "hubert": {"PTB-XL", "Chapman", "Ningbo", "CODE", "MIMIC-IV-ECG"},
+        "stmem": {"Chapman", "Ningbo", "CODE"}}
 
 
 def auroc(y, s):
@@ -36,18 +42,23 @@ def fit_probe(X, y, tr, va, cs=CS):
     return lr(cs[best]).fit(X[tr | va], y[tr | va]), cs[best], val[best]
 
 
-def boot_aurocs(Y, S, groups=None, n_boot=N_BOOT, seed=SEED):
-    """(n_boot, L) aurocs over resampled rows; with groups, whole groups (patients) are drawn.
-    all labels share each resample, so label means and differences of means stay paired"""
+def resamples(n, groups=None, n_boot=N_BOOT, seed=SEED):
+    """yield n_boot index arrays; depends only on n, groups and seed, so models scored on the same rows with the
+    same seed see identical resamples"""
     rng = np.random.default_rng(seed)
-    n = len(Y)
     if groups is not None:
         order = np.argsort(groups, kind="stable")
         members = np.split(order, np.unique(np.asarray(groups)[order], return_index=True)[1][1:])
-    out = np.empty((n_boot, Y.shape[1]))
-    for b in range(n_boot):
-        idx = (rng.integers(n, size=n) if groups is None else
+    for _ in range(n_boot):
+        yield (rng.integers(n, size=n) if groups is None else
                np.concatenate([members[g] for g in rng.integers(len(members), size=len(members))]))
+
+
+def boot_aurocs(Y, S, groups=None, n_boot=N_BOOT, seed=SEED):
+    """(n_boot, L) aurocs over resampled rows; with groups, whole groups (patients) are drawn.
+    all labels share each resample, so label means and differences of means stay paired"""
+    out = np.empty((n_boot, Y.shape[1]))
+    for b, idx in enumerate(resamples(len(Y), groups, n_boot, seed)):
         out[b] = [auroc(Y[idx, j], S[idx, j]) for j in range(Y.shape[1])]
     return out
 
@@ -197,7 +208,7 @@ def write_md(df, path, model, ref, exts, n_warn, info):
     skipped = [f"{l} on {t} ({T[t].n_pos[l]} positives)" for t in sets for l in labels if not T[t].reported[l]]
     S.append("AF and AFL are merged into AF_AFL because Chapman's Ningbo part codes AF as flutter."
              + (" Not scored: " + "; ".join(skipped) + "." if skipped else ""))
-    L += [""] + [x for x in S if x] + PRETRAIN_NOTE.get(model, [])
+    L += [""] + [x for x in S if x] + [PRETRAIN_NOTE[model]] if model in PRETRAIN_NOTE else []
     open(path, "w").write("\n".join(L) + "\n")
 
 
@@ -240,6 +251,7 @@ def main(model="ecgfm"):
     os.makedirs(RESULTS, exist_ok=True)
     out = os.path.join(RESULTS, f"{model}_ptbxl_to_chapman")
     df.to_csv(out + ".csv", index=False)
+    np.savez_compressed(out + "_boots.npz", **boots)  # for --compare: replicate b is the same resample for every model
     write_md(df, out + ".md", model, ref, exts, n_warn, dict(excl=excl))
     print(df.drop(columns="model").to_string(index=False, float_format=lambda v: f"{v:.4g}"))
     print(f"rows ptbxl {len(pt)} (train {tr.sum()}, val {va.sum()}, test {te.sum()}), chapman {len(ch)} " + ", ".join(f"{t} {m.sum()}" for t, m in cm.items()))
@@ -247,5 +259,72 @@ def main(model="ecgfm"):
     print("wrote", out + ".csv", out + ".md")
 
 
+def compare(models):
+    """results/compare.{md,csv}: per label and test set auroc side by side, macro (labels scored in all test sets),
+    macro drop, and paired model differences in macro auroc (same resample indices: same seed, same rows)"""
+    ref = "ptbxl_fold10"
+    D = {m: pd.read_csv(os.path.join(RESULTS, f"{m}_ptbxl_to_chapman.csv")) for m in models}
+    B = {m: np.load(os.path.join(RESULTS, f"{m}_ptbxl_to_chapman_boots.npz")) for m in models}
+    d0 = D[models[0]]
+    sets = list(dict.fromkeys(d0.test_set))
+    mem = d0[d0.label == "MACRO:all"].members.iloc[0].split(",")
+    labels = list(dict.fromkeys(l for l in d0.label if not l.startswith("MACRO")))
+    ix = [labels.index(l) for l in mem]
+    rows = []
+    for m in models:
+        for _, r in D[m].iterrows():
+            if r.reported:
+                rows.append(dict(kind="macro" if r.label.startswith("MACRO") else "label", model=m, label=r.label, test_set=r.test_set,
+                                 auroc=r.auroc, lo=r.auroc_lo, hi=r.auroc_hi, drop=r["drop"], drop_lo=r.drop_lo, drop_hi=r.drop_hi))
+    pr = lambda x: (x.mean(), *np.percentile(x, [2.5, 97.5]))
+    paired = []
+    for t in sets:
+        for i, a in enumerate(models):
+            for b in models[i + 1:]:
+                x = B[a][t][:, ix].mean(1) - B[b][t][:, ix].mean(1)
+                pt = D[a][(D[a].label == "MACRO:all") & (D[a].test_set == t)].auroc.iloc[0] - D[b][(D[b].label == "MACRO:all") & (D[b].test_set == t)].auroc.iloc[0]
+                paired.append(dict(kind="paired", model=f"{a} - {b}", label="MACRO:all", test_set=t, auroc=pt, lo=np.percentile(x, 2.5), hi=np.percentile(x, 97.5)))
+    out = pd.DataFrame(rows + paired)
+    out.to_csv(os.path.join(RESULTS, "compare.csv"), index=False)
+
+    cell = lambda m, l, t, k="auroc", lo="lo", hi="hi": (lambda q: "n/a" if q.empty or pd.isna(q[k].iloc[0]) else f"{q[k].iloc[0]:.3f} [{q[lo].iloc[0]:.3f}, {q[hi].iloc[0]:.3f}]")(
+        out[(out.model == m) & (out.label == l) & (out.test_set == t)])
+    H = lambda first: "| " + first + " | " + " | ".join(f"{m} {t}" for t in sets for m in models) + " |\n|---|" + "---|" * (len(sets) * len(models))
+    L = ["# Model comparison: PTB-XL -> Chapman linear probes", "",
+         f"Models: {', '.join(models)}. Per-model detail in `<model>_ptbxl_to_chapman.md`. AUROC with 95% percentile bootstrap CI (1000 resamples; patients for PTB-XL fold 10, records for Chapman). "
+         f"Macro = mean over the {len(mem)} labels scored in all three test sets ({', '.join(mem)}). "
+         "Paired differences use identical resample indices for every model (same seed, same rows), so the CI is on the difference of macro AUROCs computed on the same resamples.", "",
+         "## AUROC per label", "", H("label")]
+    for l in labels:
+        L.append(f"| {l} | " + " | ".join(cell(m, l, t) for t in sets for m in models) + " |")
+    L.append("| **macro** | " + " | ".join(cell(m, "MACRO:all", t) for t in sets for m in models) + " |")
+    L += ["", "## Macro drop (external minus PTB-XL fold 10)", "", "| model | " + " | ".join(t for t in sets[1:]) + " |", "|---|" + "---|" * (len(sets) - 1)]
+    for m in models:
+        L.append(f"| {m} | " + " | ".join(cell(m, "MACRO:all", t, "drop", "drop_lo", "drop_hi") for t in sets[1:]) + " |")
+    L += ["", "## Paired difference in macro AUROC", "", "| models | " + " | ".join(sets) + " |", "|---|" + "---|" * len(sets)]
+    for p in dict.fromkeys(q["model"] for q in paired):
+        L.append(f"| {p} | " + " | ".join(cell(p, "MACRO:all", t) for t in sets) + " |")
+    L += ["", "## Pretraining overlap (seen in unlabelled pretraining)", "", "| model | " + " | ".join(ds := ["PTB-XL", "Chapman", "Ningbo", "CODE/CODE-15", "MIMIC-IV-ECG"]) + " |", "|---|" + "---|" * len(ds)]
+    key = {"CODE/CODE-15": "CODE"}
+    for m in models:
+        L.append(f"| {m} | " + " | ".join(("seen" if key.get(d, d) in SEEN[m] else "not seen" if m == "stmem" and d == "PTB-XL" else "not listed") for d in ds) + " |")
+    L += ["", "not listed = not among the datasets recorded for that model here, not a claim of absence. HuBERT-ECG also saw CPSC, PTB, Georgia, Hefei, SPH. "
+          "ST-MEM is the only model that did not see PTB-XL, so its PTB-XL fold-10 number is the only in-distribution figure not on pretraining data.", ""]
+    mac = lambda m, t: D[m][(D[m].label == "MACRO:all") & (D[m].test_set == t)].iloc[0]
+    S = ["Macro AUROC (" + str(len(mem)) + " labels) on " + sets[0] + ": " + ", ".join(f"{m} {mac(m, sets[0]).auroc:.3f}" for m in models) + "."]
+    for t in sets[1:]:
+        S.append(f"On {t}: " + ", ".join(f"{m} {mac(m, t).auroc:.3f}" for m in models) + "; macro drop " + ", ".join(f"{m} {mac(m, t)['drop']:+.3f}" for m in models) + ".")
+    sig = [f"{q['model']} on {q['test_set']} ({q['auroc']:+.3f} [{q['lo']:+.3f}, {q['hi']:+.3f}])" for q in paired if q["lo"] > 0 or q["hi"] < 0]
+    S.append("Paired macro differences whose CI excludes zero: " + ("; ".join(sig) if sig else "none") + ".")
+    sp = {m: (D[m][D[m].label.isin(labels) & D[m].reported].set_index(["label", "test_set"]).auroc) for m in models}
+    spread = pd.concat(sp, axis=1).dropna()
+    spread = (spread.max(axis=1) - spread.min(axis=1)).sort_values(ascending=False)
+    S.append("Largest between-model spread in single-label AUROC: " + ", ".join(f"{l} on {t} ({v:.3f})" for (l, t), v in spread.head(3).items()) + ".")
+    S.append("The seen/unseen split does not isolate pretraining exposure: models also differ in architecture, size and pretraining corpus, and each probe is trained on PTB-XL.")
+    L += S
+    open(os.path.join(RESULTS, "compare.md"), "w").write("\n".join(L) + "\n")
+    print("\n".join(L))
+
+
 if __name__ == "__main__":
-    main(*sys.argv[1:2])
+    compare(sys.argv[2:]) if sys.argv[1:2] == ["--compare"] else main(*sys.argv[1:2])

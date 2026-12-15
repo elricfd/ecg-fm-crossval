@@ -2,7 +2,7 @@
 
 Independent cross-dataset external validation of open ECG foundation models. Each model is frozen, embeddings are extracted, and linear probes are fit on shared SNOMED-coded labels (10 rhythm and conduction labels, see `ecgxval/labels.py`). Probes are trained on one database and tested on others, to produce a reproducible table of out-of-distribution performance drop.
 
-Status: work in progress: milestone 1 (PTB-XL -> Chapman, one model).
+Status: work in progress: milestone 1 (PTB-XL -> Chapman, three models).
 
 ## Setup
 
@@ -36,14 +36,15 @@ Datasets come from PhysioNet's open S3 mirror and are not redistributed here. `d
     .venv/bin/python -m ecgxval.embed ptbxl chapman                  # ECG-FM
     .venv/bin/python -m ecgxval.embed --model hubert ptbxl chapman   # HuBERT-ECG base
     .venv/bin/python -m ecgxval.embed --model stmem ptbxl chapman    # ST-MEM
-    .venv/bin/python -m ecgxval.probe ecgfm
+    .venv/bin/python -m ecgxval.probe ecgfm      # also hubert, stmem
+    .venv/bin/python -m ecgxval.probe --compare ecgfm hubert stmem
 
 `tests/test_labels.py` checks the label table against PhysioNet Challenge 2021 headers for PTB-XL and needs a partial copy of that data, see its docstring.
 
 ## Results
 
-`results/ecgfm_ptbxl_to_chapman.md` (PTB-XL fold 10, Chapman-Shaoxing and Chapman-Ningbo test sets).
+Per model (PTB-XL fold 10, Chapman-Shaoxing and Chapman-Ningbo test sets): `results/ecgfm_ptbxl_to_chapman.md`, `results/hubert_ptbxl_to_chapman.md`, `results/stmem_ptbxl_to_chapman.md` (each with a `.csv`). Side-by-side comparison with paired bootstrap model differences and a pretraining-overlap table: `results/compare.md`, `results/compare.csv`.
 
 ## Known overlaps
 
-ECG-FM was pretrained (without labels) on PhysioNet Challenge 2021 data, which includes PTB-XL and Chapman recordings, so neither test set is unseen data for that model.
+All pretraining was without labels. ECG-FM saw PTB-XL and Chapman/Ningbo (via PhysioNet Challenge 2021 data) and MIMIC-IV-ECG. HuBERT-ECG (medRxiv 2024.11.14.24317328, v July 2025) saw PTB-XL, Chapman, Ningbo, CODE, CPSC, PTB, Georgia, Hefei, SPH and MIMIC-IV-ECG. ST-MEM saw Chapman, Ningbo and CODE-15 and not PTB-XL. See `results/compare.md`.
