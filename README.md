@@ -1,5 +1,7 @@
 # ecg-fm-crossval
 
+Findings summary: [FINDINGS.md](FINDINGS.md)
+
 Independent cross-dataset external validation of open ECG foundation models. Each model is frozen, embeddings are extracted, and linear probes are fit on shared SNOMED-coded labels (10 rhythm and conduction labels, see `ecgxval/labels.py`). Probes are trained on PTB-XL and tested on others, to produce a reproducible table of out-of-distribution performance drop.
 
 Status: work in progress: milestone 1 (PTB-XL -> Chapman and CODE-test, three models).
