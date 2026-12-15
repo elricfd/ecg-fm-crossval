@@ -7,6 +7,8 @@ except two deliberate deviations, both narrower than the challenge:
 any listed scp code counts as positive whatever its likelihood value (rhythm codes carry 0.0).
 AF_AFL: atrial fibrillation and flutter merged, because chapman's ningbo part codes fibrillation as flutter
   (0 AF codes, 7615 AFL codes; byte-identical recordings are AF in shaoxing and AFL in ningbo)
+codetest (Ribeiro 2020 test set) has 6 binary labels, five map onto NAMES (CODETEST_MAP); the other five NAMES are NaN there
+  (unannotated, not negative) and LBBB is unused. its AF is mapped to AF_AFL; whether its AF includes flutter is not documented.
 excluded: lbbb, chapman gives lbbb, left anterior and left posterior fascicular block the same code 164909002.
 """
 import ast
@@ -37,3 +39,14 @@ def snomed_targets(code_lists):
     """list of snomed code lists -> (n, n_labels) uint8"""
     rows = [set(c) for c in code_lists]
     return np.array([[bool(r & LABELS[n][1]) for n in NAMES] for r in rows], dtype=np.uint8)
+
+
+CODETEST_MAP = {"AF": "AF_AFL", "SB": "SB", "ST": "STach", "1dAVb": "IAVB", "RBBB": "RBBB"}  # gold_standard.csv column -> name
+
+
+def codetest_targets(gold):
+    """gold_standard.csv DataFrame -> (n, n_labels) float, NaN for labels codetest does not annotate"""
+    y = np.full((len(gold), len(NAMES)), np.nan)
+    for src, dst in CODETEST_MAP.items():
+        y[:, NAMES.index(dst)] = gold[src].values
+    return y

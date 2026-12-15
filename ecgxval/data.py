@@ -1,7 +1,7 @@
-"""index + loader for ptb-xl 1.0.3 and chapman-shaoxing/ningbo (physionet ecg-arrhythmia 1.0.0)."""
+"""index + loader for ptb-xl 1.0.3, chapman-shaoxing/ningbo (physionet ecg-arrhythmia 1.0.0) and code-test (zenodo 3765780)."""
 import glob, hashlib, os
 import numpy as np, pandas as pd, wfdb
-from .labels import NAMES, ptbxl_targets, snomed_targets
+from .labels import NAMES, codetest_targets, ptbxl_targets, snomed_targets
 from scipy.signal import resample_poly
 
 ROOT = os.path.join(os.path.dirname(__file__), "..", "data")
@@ -48,6 +48,18 @@ def build_index(dataset, force=False):
         df["site"] = np.where(df.record.str[-5:].astype(int) <= 10646, "shaoxing", "ningbo")  # ningbo = records after JS10646
         df["sha256"] = [hashlib.sha256(open(r + ".mat", "rb").read()).hexdigest() for r in df.record]
         y = snomed_targets(df.snomed)
+    elif dataset == "codetest":
+        import h5py
+        base = os.path.abspath(os.path.join(RAW, "code-test", "data"))
+        h5 = os.path.join(base, "ecg_tracings.hdf5")
+        att, gold = pd.read_csv(os.path.join(base, "attributes.csv")), pd.read_csv(os.path.join(base, "annotations", "gold_standard.csv"))
+        assert len(att) == len(gold) == 827
+        with h5py.File(h5) as f:
+            nz = np.asarray(f["tracings"]).any(2)  # (n, 4096) any lead nonzero
+        first, last = nz.argmax(1), nz.shape[1] - nz[:, ::-1].argmax(1)
+        df = pd.DataFrame(dict(record=[f"{h5}#{i}" for i in range(len(att))], age=att.age.astype(float), sex=att.sex,
+                               n_samples=last - first, fs=400))  # n_samples = extent after stripping the zero padding
+        y = codetest_targets(gold)
     else:
         raise ValueError(dataset)
     df.insert(0, "dataset", dataset)
@@ -56,19 +68,36 @@ def build_index(dataset, force=False):
     return df
 
 
+def _read_codetest(path):
+    """'file.hdf5#i' -> ((12, n) mV at 400 Hz, standard lead order, zero padding stripped). the file stores I II III aVL aVF aVR
+    (the readme inside data.zip says so; zenodo's description and the github readme list aVR aVL aVF, checked wrong by Einthoven/Goldberger
+    relations in tests/test_data.py). units: raw values are about 2x PTB-XL's mV, so taken as mV; the documented '1e-4 V' would give
+    lead II peaks of 0.17 mV. none of the three models depends on scale (per-lead or global z-score / min-max)."""
+    import h5py
+    f, i = path.rsplit("#", 1)
+    with h5py.File(f) as h:
+        x = h["tracings"][int(i)].T.astype(np.float64)
+    x = x[[0, 1, 2, 5, 3, 4, 6, 7, 8, 9, 10, 11]]
+    nz = np.flatnonzero(x.any(0))
+    return x[:, nz[0]:nz[-1] + 1], 400
+
+
 def load_signal(path, fs_out=500, seconds=10):
-    """-> float32 (12, fs_out*seconds), standard lead order, mV"""
-    r = wfdb.rdrecord(path[:-4] if path.endswith((".hea", ".mat")) else path)
-    x = np.nan_to_num(r.p_signal.T.astype(np.float64))  # 97 chapman records have short nan gaps
-    idx = [_LOWER[n.lower()] for n in r.sig_name]  # KeyError on unknown lead name
-    out = np.empty_like(x)
-    out[idx] = x
-    scale = {"uv": 1e-3, "mv": 1.0, "v": 1e3}[(r.units[0] or "mv").lower()]
-    out *= scale
-    if r.fs != fs_out:
+    """-> float32 (12, fs_out*seconds), standard lead order, mV. shorter records are zero-padded at the end, longer ones cut"""
+    if "#" in path:
+        out, fs = _read_codetest(path)
+    else:
+        r = wfdb.rdrecord(path[:-4] if path.endswith((".hea", ".mat")) else path)
+        x = np.nan_to_num(r.p_signal.T.astype(np.float64))  # 97 chapman records have short nan gaps
+        idx = [_LOWER[n.lower()] for n in r.sig_name]  # KeyError on unknown lead name
+        out = np.empty_like(x)
+        out[idx] = x
+        out *= {"uv": 1e-3, "mv": 1.0, "v": 1e3}[(r.units[0] or "mv").lower()]
+        fs = int(r.fs)
+    if fs != fs_out:
         from math import gcd
-        g = gcd(int(r.fs), fs_out)
-        out = resample_poly(out, fs_out // g, int(r.fs) // g, axis=1)
+        g = gcd(fs, fs_out)
+        out = resample_poly(out, fs_out // g, fs // g, axis=1)
     n = fs_out * seconds
     out = out[:, :n]
     if out.shape[1] < n:
