@@ -2,7 +2,7 @@ import os, sys, time
 import numpy as np, torch
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from ecgxval.data import RAW, build_index, load_signal
-from ecgxval.embed import load_ecgfm, preprocess, embed_batch, MODELS, preprocess_hubert, preprocess_stmem
+from ecgxval.embed import LAYER_FN, load_ecgfm, preprocess, embed_batch, MODELS, preprocess_hubert, preprocess_stmem
 
 # preprocessing guard: zeros / nan / constant lead must stay finite
 z, bad = preprocess(np.zeros((12, 5000), np.float32)); assert bad and np.isfinite(z).all() and not z.any()
@@ -61,4 +61,9 @@ for d in ["cpu"]:
     e = embed_layers(m, zz, d, ["cnn", 6, 12])
     assert e.shape == (2, 3, 768) and np.isfinite(e).all()
     assert np.abs(e[:, 2] - embed_batch(m, zz, d)).max() < 1e-5 and np.abs(e[:, 0] - e[:, 1]).max() > 1e-3
+for name, first, shape in (("hubert", "cnn", (2, 2, 6000)), ("stmem", "patch", (2, 12, 2250))):
+    m = MODELS[name][0]("cpu"); zz = torch.randn(*shape)
+    e = LAYER_FN[name](m, zz, "cpu", [first, 6, 12])
+    assert e.shape == (2, 3, 768) and np.isfinite(e).all(), name
+    assert np.abs(e[:, 2] - MODELS[name][3](m, zz, "cpu")).max() < 1e-5 and np.abs(e[:, 0] - e[:, 1]).max() > 1e-3, name
 print("ok")

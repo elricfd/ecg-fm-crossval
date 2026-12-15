@@ -16,6 +16,7 @@ stmem   ST-MEM ViT-B/75, 768-d: forward_encoding (mean over leads and patch toke
 """
 import argparse, os, sys, time
 import numpy as np, torch
+from einops import rearrange
 from scipy.signal import butter, decimate, firwin, filtfilt, sosfiltfilt
 from .data import ROOT, build_index, load_signal
 
@@ -149,6 +150,40 @@ def embed_layers(model, z, device, layers=LAYERS):
     return ((f[:B] + f[B:]) / 2).float().cpu().numpy()
 
 
+@torch.no_grad()
+def embed_layers_hubert(model, z, device, layers=LAYERS):
+    """z (B, 2, 6000) -> (B, len(layers), 768), pooling as embed_hubert. taps index hidden_states: "cnn" = hidden_states[0] = encoder input
+    (feature projection + conv positional embedding, then the encoder layer_norm; HuBERT-base is post-LN so this norm precedes block 1),
+    k = output of transformer block k (hidden_states[12] is last_hidden_state exactly, no extra norm)."""
+    B = z.shape[0]
+    hs = model(z.reshape(B * 2, -1).to(device), output_hidden_states=True).hidden_states
+    f = torch.stack([hs[0 if t == "cnn" else t].mean(1) for t in layers], 1)
+    return f.reshape(B, 2, len(layers), -1).mean(1).float().cpu().numpy()
+
+
+@torch.no_grad()
+def embed_layers_stmem(model, z, device, layers=("patch",) + tuple(LAYERS[1:])):
+    """z (B, 12, 2250) -> (B, len(layers), 768), pooled as forward_encoding: drop the two SEP tokens per lead, mean over leads and patch tokens.
+    taps: "patch" = to_patch_embedding output (before positional / lead / SEP embeddings, so no SEP to drop), k = output of block k-1 (blocks are
+    pre-norm residual, outputs unnormalised). final self.norm is applied only to k = 12, as forward_encoding does (so L12 == embed_stmem);
+    L2..L10 and patch are pre-norm."""
+    got, hs = {}, []
+    for t in layers:
+        mod = model.to_patch_embedding if t == "patch" else getattr(model, f"block{t - 1}")
+        hs.append(mod.register_forward_hook(lambda m, i, o, t=t: got.__setitem__(t, o)))
+    try:
+        model.forward_encoding(z.to(device))
+    finally:
+        for h in hs: h.remove()
+    pool = lambda t: got[t].mean((1, 2)) if t == "patch" else rearrange(got[t], "b (c n) p -> b c n p", c=z.shape[1])[:, :, 1:-1].mean((1, 2))
+    f = torch.stack([model.norm(pool(t)) if t == 12 else pool(t) for t in layers], 1)
+    return f.float().cpu().numpy()
+
+
+LAYER_FN = {"ecgfm": embed_layers, "hubert": embed_layers_hubert, "stmem": embed_layers_stmem}
+FIRST_TAP = {"ecgfm": "cnn", "hubert": "cnn", "stmem": "patch"}
+
+
 # name -> (loader, input fs, prep(raw) -> (array, bad), embed(model, batch, device))
 MODELS = {
     "ecgfm": (load_ecgfm, 500, preprocess, embed_batch),
@@ -158,14 +193,14 @@ MODELS = {
 
 
 def embed_dataset(dataset, model_name="ecgfm", batch=64, device=None, workers=4, layers=None):
-    """layers (ecgfm only, e.g. ["cnn", 2, 12]): one pass, writes ecgfm-cnn_{dataset}.npy, ecgfm-L2_{dataset}.npy, ..."""
-    names = [f"ecgfm-{'cnn' if t == 'cnn' else f'L{t}'}" for t in layers] if layers else [model_name]
+    """layers (e.g. ["cnn", 2, 12], stmem "patch" instead of "cnn"): one pass, writes {model}-cnn_{dataset}.npy, {model}-L2_{dataset}.npy, ..."""
+    names = [f"{model_name}-{t if isinstance(t, str) else f'L{t}'}" for t in layers] if layers else [model_name]
     outs = [os.path.join(ROOT, "emb", f"{n}_{dataset}.npy") for n in names]
     out = outs[0]
     if any(os.path.exists(o) for o in outs):
         print("exists, skipping", outs); return out
     load, fs, prep, embed = MODELS[model_name]
-    if layers: embed = lambda m, z, d: embed_layers(m, z, d, layers)
+    if layers: embed = lambda m, z, d: LAYER_FN[model_name](m, z, d, layers)
     device = device or ("mps" if torch.backends.mps.is_available() else "cpu")
     paths = list(build_index(dataset).record)
     model = load(device)
@@ -186,10 +221,10 @@ def embed_dataset(dataset, model_name="ecgfm", batch=64, device=None, workers=4,
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", default="ecgfm", choices=list(MODELS))
-    ap.add_argument("--layers", help='ecgfm only, comma list, e.g. "cnn,2,4,6,8,10,12"')
+    ap.add_argument("--layers", help='comma list, e.g. "cnn,2,4,6,8,10,12" (stmem: "patch" instead of "cnn")')
     ap.add_argument("datasets", nargs="+")
     a = ap.parse_args()
-    ly = [t if t == "cnn" else int(t) for t in a.layers.split(",")] if a.layers else None
-    assert not ly or a.model == "ecgfm", "--layers is ecgfm only"
+    ly = [t if t == FIRST_TAP[a.model] else int(t) for t in a.layers.split(",")] if a.layers else None
+    assert not ly or all(t == FIRST_TAP[a.model] or t in range(1, 13) for t in ly), f"bad --layers for {a.model}"
     for d in a.datasets:
         embed_dataset(d, a.model, layers=ly)

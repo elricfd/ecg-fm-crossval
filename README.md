@@ -45,6 +45,10 @@ Datasets come from PhysioNet's open S3 mirror and are not redistributed here. `d
 
 Per model (PTB-XL fold 10, Chapman-Shaoxing and Chapman-Ningbo test sets): `results/ecgfm_ptbxl_to_chapman.md`, `results/hubert_ptbxl_to_chapman.md`, `results/stmem_ptbxl_to_chapman.md` (each with a `.csv`). Side-by-side comparison with paired bootstrap model differences and a pretraining-overlap table: `results/compare.md`, `results/compare.csv`.
 
+## Layer choice
+
+`results/compare.md` uses each model at the transformer layer with the highest mean fold-9 validation AUROC over the 8 shared labels (no test data): ECG-FM layer 6 (`ecgfm-L6`), HuBERT-ECG layer 4 (`hubert-L4`), ST-MEM block 8 (`stmem-L8`). Last-layer numbers are kept as a reference section there. All taps and the validation values: `results/ecgfm_layers.md`, `results/hubert_layers.md`, `results/stmem_layers.md`. Extract taps with `python -m ecgxval.embed --model hubert --layers cnn,2,4,6,8,10,12 ptbxl chapman` (stmem: `patch` instead of `cnn`), then `python -m ecgxval.probe hubert-L4`, `--layers hubert`, `--compare-chosen`.
+
 ## Known overlaps
 
 All pretraining was without labels. ECG-FM saw PTB-XL and Chapman/Ningbo (via PhysioNet Challenge 2021 data) and MIMIC-IV-ECG. HuBERT-ECG (medRxiv 2024.11.14.24317328, v July 2025) saw PTB-XL, Chapman, Ningbo, CODE, CPSC, PTB, Georgia, Hefei, SPH and MIMIC-IV-ECG. ST-MEM saw Chapman, Ningbo and CODE-15 and not PTB-XL. See `results/compare.md`.

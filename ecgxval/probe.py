@@ -259,9 +259,10 @@ def main(model="ecgfm"):
     print("wrote", out + ".csv", out + ".md")
 
 
-def compare(models, name="compare"):
+def compare(models, name="compare", intro=(), last=()):
     """results/compare.{md,csv}: per label and test set auroc side by side, macro (labels scored in all test sets),
-    macro drop, and paired model differences in macro auroc (same resample indices: same seed, same rows)"""
+    macro drop, and paired model differences in macro auroc (same resample indices: same seed, same rows).
+    intro: extra paragraphs after the first; last: models for a short last-layer reference section (macro, drop, paired)"""
     ref = "ptbxl_fold10"
     D = {m: pd.read_csv(os.path.join(RESULTS, f"{m}_ptbxl_to_chapman.csv")) for m in models}
     B = {m: np.load(os.path.join(RESULTS, f"{m}_ptbxl_to_chapman_boots.npz")) for m in models}
@@ -294,7 +295,7 @@ def compare(models, name="compare"):
          f"Models: {', '.join(models)}. Per-model detail in `<model>_ptbxl_to_chapman.md`. AUROC with 95% percentile bootstrap CI (1000 resamples; patients for PTB-XL fold 10, records for Chapman). "
          f"Macro = mean over the {len(mem)} labels scored in all three test sets ({', '.join(mem)}). "
          "Paired differences use identical resample indices for every model (same seed, same rows), so the CI is on the difference of macro AUROCs computed on the same resamples.", "",
-         "## AUROC per label", "", H("label")]
+         *[x for t in intro for x in (t, "")], "## AUROC per label", "", H("label")]
     for l in labels:
         L.append(f"| {l} | " + " | ".join(cell(m, l, t) for t in sets for m in models) + " |")
     L.append("| **macro** | " + " | ".join(cell(m, "MACRO:all", t) for t in sets for m in models) + " |")
@@ -307,7 +308,7 @@ def compare(models, name="compare"):
     L += ["", "## Pretraining overlap (seen in unlabelled pretraining)", "", "| model | " + " | ".join(ds := ["PTB-XL", "Chapman", "Ningbo", "CODE/CODE-15", "MIMIC-IV-ECG"]) + " |", "|---|" + "---|" * len(ds)]
     key = {"CODE/CODE-15": "CODE"}
     for m in models:
-        L.append(f"| {m} | " + " | ".join(("seen" if key.get(d, d) in SEEN[m.split("-")[0]] else "not seen" if m == "stmem" and d == "PTB-XL" else "not listed") for d in ds) + " |")
+        L.append(f"| {m} | " + " | ".join(("seen" if key.get(d, d) in SEEN[m.split("-")[0]] else "not seen" if m.startswith("stmem") and d == "PTB-XL" else "not listed") for d in ds) + " |")
     L += ["", "not listed = not among the datasets recorded for that model here, not a claim of absence. HuBERT-ECG also saw CPSC, PTB, Georgia, Hefei, SPH. "
           "ST-MEM is the only model that did not see PTB-XL, so its PTB-XL fold-10 number is the only in-distribution figure not on pretraining data.", ""]
     mac = lambda m, t: D[m][(D[m].label == "MACRO:all") & (D[m].test_set == t)].iloc[0]
@@ -322,11 +323,73 @@ def compare(models, name="compare"):
     S.append("Largest between-model spread in single-label AUROC: " + ", ".join(f"{l} on {t} ({v:.3f})" for (l, t), v in spread.head(3).items()) + ".")
     S.append("The seen/unseen split does not isolate pretraining exposure: models also differ in architecture, size and pretraining corpus, and each probe is trained on PTB-XL.")
     L += S
+    if last:
+        LD = {m: pd.read_csv(os.path.join(RESULTS, f"{m}_ptbxl_to_chapman.csv")) for m in last}
+        LB = {m: np.load(os.path.join(RESULTS, f"{m}_ptbxl_to_chapman_boots.npz")) for m in last}
+        M = lambda m, t: LD[m][(LD[m].label == "MACRO:all") & (LD[m].test_set == t)].iloc[0]
+        c = lambda r, k="auroc": f"{r[k]:.3f} [{r[k + '_lo']:.3f}, {r[k + '_hi']:.3f}]"
+        L += ["", "## Reference: last transformer layer (the original default embeddings)", "",
+              "Macro AUROC over the same 8 labels, each model at its final layer, for comparison with the validation-chosen taps above.", "",
+              "| model | " + " | ".join(sets) + " |", "|---|" + "---|" * len(sets)]
+        L += [f"| {m} | " + " | ".join(c(M(m, t)) for t in sets) + " |" for m in last]
+        L += ["", "| model | drop " + " | drop ".join(sets[1:]) + " |", "|---|---|---|"]
+        L += [f"| {m} | " + " | ".join(c(M(m, t), "drop") for t in sets[1:]) + " |" for m in last]
+        L += ["", "| models | " + " | ".join(sets) + " |", "|---|" + "---|" * len(sets)]
+        for i, a in enumerate(last):
+            for b in last[i + 1:]:
+                xs = [(LB[a][t][:, ix].mean(1) - LB[b][t][:, ix].mean(1)) for t in sets]
+                L.append(f"| {a} - {b} | " + " | ".join(f"{M(a, t).auroc - M(b, t).auroc:+.3f} [{np.percentile(x, 2.5):+.3f}, {np.percentile(x, 97.5):+.3f}]" for t, x in zip(sets, xs)) + " |")
     open(os.path.join(RESULTS, name + ".md"), "w").write("\n".join(L) + "\n")
     print("\n".join(L))
 
 
+def val_macro(m):
+    """mean fold-9 validation auroc (best C per label) over the labels in the macro set; no test data involved"""
+    d = pd.read_csv(os.path.join(RESULTS, f"{m}_ptbxl_to_chapman.csv"))
+    mem = d[d.label == "MACRO:all"].members.iloc[0].split(",")
+    return d[(d.test_set == "ptbxl_fold10") & d.label.isin(mem)].val_auroc.mean()
+
+
+def taps(prefix):
+    """probed taps of a model, e.g. hubert -> [hubert-cnn, hubert-L2, ...] in depth order"""
+    ts = [f[:-len("_ptbxl_to_chapman.csv")] for f in os.listdir(RESULTS) if f.startswith(prefix + "-") and f.endswith("_ptbxl_to_chapman.csv")]
+    return sorted(ts, key=lambda t: -1 if t.endswith("-cnn") or t.endswith("-patch") else int(t.split("-L")[1]))
+
+
+def chosen(prefix):
+    v = {t: val_macro(t) for t in taps(prefix)}
+    return max(v, key=v.get), v
+
+
+def layers_report(prefix):
+    """results/{prefix}_layers.{md,csv}: every tap side by side plus the validation-chosen tap"""
+    ts = taps(prefix)
+    compare(ts, f"{prefix}_layers")
+    best, v = chosen(prefix)
+    last = ts[-1]
+    mac = lambda m, t: pd.read_csv(os.path.join(RESULTS, f"{m}_ptbxl_to_chapman.csv")).query("label == 'MACRO:all' and test_set == @t").iloc[0]
+    sets = ["chapman_shaoxing", "chapman_ningbo"]
+    para = (f"\nLayer chosen without test data: mean fold-9 validation AUROC over the 8 shared labels is "
+            + ", ".join(f"{t[len(prefix) + 1:]} {x:.3f}" for t, x in v.items()) + f", so validation picks {best[len(prefix) + 1:]}. "
+            f"Its test numbers: " + ", ".join(f"{mac(best, t).auroc:.3f} {t[8:].capitalize()}" for t in sets) + "; drop " + " / ".join(f"{mac(best, t)['drop']:+.3f}" for t in sets)
+            + f". Last layer ({last[len(prefix) + 1:]}): " + ", ".join(f"{mac(last, t).auroc:.3f} {t[8:].capitalize()}" for t in sets) + ".\n")
+    open(os.path.join(RESULTS, f"{prefix}_layers.md"), "a").write(para)
+    print(para)
+
+
+def compare_chosen():
+    """results/compare.{md,csv}: every model at its validation-chosen tap, last-layer numbers as a reference section"""
+    ch = {p: chosen(p) for p in ("ecgfm", "hubert", "stmem")}
+    intro = ["Each model is shown at the tap chosen without test data: the tap with the highest mean fold-9 validation AUROC "
+             "over the 8 shared labels (`val_auroc` of the ptbxl_fold10 rows, best C per label), taps compared per model in `ecgfm_layers.md`, `hubert_layers.md`, `stmem_layers.md`. "
+             "Neither Chapman site was used to choose a layer. Tap names: `<model>-L<k>` is the output of transformer block k (ECG-FM and HuBERT-ECG: 12 post-LN layers; "
+             "ST-MEM: 12 pre-norm blocks, final norm applied only at L12). Chosen: " + "; ".join(f"{b} (validation macro {v[b]:.3f})" for b, v in ch.values()) + "."]
+    compare([b for b, _ in ch.values()], "compare", intro, last=["ecgfm", "hubert", "stmem"])
+
+
 if __name__ == "__main__":
-    if sys.argv[1:2] == ["--compare"]: compare(sys.argv[2:])
+    if sys.argv[1:2] == ["--layers"]: layers_report(sys.argv[2])
+    elif sys.argv[1:2] == ["--compare-chosen"]: compare_chosen()
+    elif sys.argv[1:2] == ["--compare"]: compare(sys.argv[2:])
     elif sys.argv[1:2] == ["--compare-as"]: compare(sys.argv[3:], sys.argv[2])  # --compare-as NAME models...: results/NAME.{md,csv}
     else: main(*sys.argv[1:2])
