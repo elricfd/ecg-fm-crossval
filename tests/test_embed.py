@@ -54,4 +54,11 @@ for name in ("hubert", "stmem"):
         diff = np.abs(embs["mps"] - embs["cpu"]).max()
         print(name, "mps vs cpu max abs diff", diff, "embedding abs max", np.abs(embs["cpu"]).max())
         assert diff < 1e-2, name
+# layer option: L12 == last-layer path, taps have the right shape and differ (random input, no data needed)
+from ecgxval.embed import embed_layers
+for d in ["cpu"]:
+    m = load_ecgfm(d); zz = torch.randn(2, 12, 5000)
+    e = embed_layers(m, zz, d, ["cnn", 6, 12])
+    assert e.shape == (2, 3, 768) and np.isfinite(e).all()
+    assert np.abs(e[:, 2] - embed_batch(m, zz, d)).max() < 1e-5 and np.abs(e[:, 0] - e[:, 1]).max() > 1e-3
 print("ok")

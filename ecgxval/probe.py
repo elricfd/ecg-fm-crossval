@@ -208,7 +208,7 @@ def write_md(df, path, model, ref, exts, n_warn, info):
     skipped = [f"{l} on {t} ({T[t].n_pos[l]} positives)" for t in sets for l in labels if not T[t].reported[l]]
     S.append("AF and AFL are merged into AF_AFL because Chapman's Ningbo part codes AF as flutter."
              + (" Not scored: " + "; ".join(skipped) + "." if skipped else ""))
-    L += [""] + [x for x in S if x] + [PRETRAIN_NOTE[model]] if model in PRETRAIN_NOTE else []
+    L += [""] + [x for x in S if x] + [PRETRAIN_NOTE[model.split('-')[0]]] if model.split('-')[0] in PRETRAIN_NOTE else []
     open(path, "w").write("\n".join(L) + "\n")
 
 
@@ -259,7 +259,7 @@ def main(model="ecgfm"):
     print("wrote", out + ".csv", out + ".md")
 
 
-def compare(models):
+def compare(models, name="compare"):
     """results/compare.{md,csv}: per label and test set auroc side by side, macro (labels scored in all test sets),
     macro drop, and paired model differences in macro auroc (same resample indices: same seed, same rows)"""
     ref = "ptbxl_fold10"
@@ -285,7 +285,7 @@ def compare(models):
                 pt = D[a][(D[a].label == "MACRO:all") & (D[a].test_set == t)].auroc.iloc[0] - D[b][(D[b].label == "MACRO:all") & (D[b].test_set == t)].auroc.iloc[0]
                 paired.append(dict(kind="paired", model=f"{a} - {b}", label="MACRO:all", test_set=t, auroc=pt, lo=np.percentile(x, 2.5), hi=np.percentile(x, 97.5)))
     out = pd.DataFrame(rows + paired)
-    out.to_csv(os.path.join(RESULTS, "compare.csv"), index=False)
+    out.to_csv(os.path.join(RESULTS, name + ".csv"), index=False)
 
     cell = lambda m, l, t, k="auroc", lo="lo", hi="hi": (lambda q: "n/a" if q.empty or pd.isna(q[k].iloc[0]) else f"{q[k].iloc[0]:.3f} [{q[lo].iloc[0]:.3f}, {q[hi].iloc[0]:.3f}]")(
         out[(out.model == m) & (out.label == l) & (out.test_set == t)])
@@ -307,7 +307,7 @@ def compare(models):
     L += ["", "## Pretraining overlap (seen in unlabelled pretraining)", "", "| model | " + " | ".join(ds := ["PTB-XL", "Chapman", "Ningbo", "CODE/CODE-15", "MIMIC-IV-ECG"]) + " |", "|---|" + "---|" * len(ds)]
     key = {"CODE/CODE-15": "CODE"}
     for m in models:
-        L.append(f"| {m} | " + " | ".join(("seen" if key.get(d, d) in SEEN[m] else "not seen" if m == "stmem" and d == "PTB-XL" else "not listed") for d in ds) + " |")
+        L.append(f"| {m} | " + " | ".join(("seen" if key.get(d, d) in SEEN[m.split("-")[0]] else "not seen" if m == "stmem" and d == "PTB-XL" else "not listed") for d in ds) + " |")
     L += ["", "not listed = not among the datasets recorded for that model here, not a claim of absence. HuBERT-ECG also saw CPSC, PTB, Georgia, Hefei, SPH. "
           "ST-MEM is the only model that did not see PTB-XL, so its PTB-XL fold-10 number is the only in-distribution figure not on pretraining data.", ""]
     mac = lambda m, t: D[m][(D[m].label == "MACRO:all") & (D[m].test_set == t)].iloc[0]
@@ -322,9 +322,11 @@ def compare(models):
     S.append("Largest between-model spread in single-label AUROC: " + ", ".join(f"{l} on {t} ({v:.3f})" for (l, t), v in spread.head(3).items()) + ".")
     S.append("The seen/unseen split does not isolate pretraining exposure: models also differ in architecture, size and pretraining corpus, and each probe is trained on PTB-XL.")
     L += S
-    open(os.path.join(RESULTS, "compare.md"), "w").write("\n".join(L) + "\n")
+    open(os.path.join(RESULTS, name + ".md"), "w").write("\n".join(L) + "\n")
     print("\n".join(L))
 
 
 if __name__ == "__main__":
-    compare(sys.argv[2:]) if sys.argv[1:2] == ["--compare"] else main(*sys.argv[1:2])
+    if sys.argv[1:2] == ["--compare"]: compare(sys.argv[2:])
+    elif sys.argv[1:2] == ["--compare-as"]: compare(sys.argv[3:], sys.argv[2])  # --compare-as NAME models...: results/NAME.{md,csv}
+    else: main(*sys.argv[1:2])

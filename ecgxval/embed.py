@@ -26,6 +26,9 @@ STMEM_SRC = os.path.join(CK, "stmem_src")
 STMEM_CKPT = os.path.join(CK, "ckpt", "st-mem", "st_mem_encoder.pth")
 
 
+LAYERS = ["cnn", 2, 4, 6, 8, 10, 12]
+
+
 def load_ecgfm(device="cpu"):
     from omegaconf import OmegaConf
     from fairseq_signals.models.wav2vec2.wav2vec2_cmsc import Wav2Vec2CMSCModel, Wav2Vec2CMSCConfig
@@ -129,6 +132,23 @@ def embed_batch(model, z, device):
     return ((f[:B] + f[B:]) / 2).float().cpu().numpy()
 
 
+@torch.no_grad()
+def embed_layers(model, z, device, layers=LAYERS):
+    """same pooling as embed_batch for several taps in one pass -> (B, len(layers), 768).
+    taps: "cnn" = post_extract_proj output (encoder input, before conv_pos and the encoder layer_norm), k = output of transformer layer k
+    (post-LN encoder: layer 12 output is the final x, no extra norm, so L12 == embed_batch)."""
+    B, got, hs = z.shape[0], {}, []
+    for t in layers:
+        mod = model.post_extract_proj if t == "cnn" else model.encoder.layers[t - 1]
+        hs.append(mod.register_forward_hook(lambda m, i, o, t=t: got.__setitem__(t, o if t == "cnn" else o[0].transpose(0, 1))))
+    try:
+        model.extract_features(source=torch.cat([z[:, :, :2500], z[:, :, 2500:]]).to(device), padding_mask=None, mask=False)
+    finally:
+        for h in hs: h.remove()
+    f = torch.stack([got[t].mean(1) for t in layers], 1)
+    return ((f[:B] + f[B:]) / 2).float().cpu().numpy()
+
+
 # name -> (loader, input fs, prep(raw) -> (array, bad), embed(model, batch, device))
 MODELS = {
     "ecgfm": (load_ecgfm, 500, preprocess, embed_batch),
@@ -137,11 +157,15 @@ MODELS = {
 }
 
 
-def embed_dataset(dataset, model_name="ecgfm", batch=64, device=None, workers=4):
-    out = os.path.join(ROOT, "emb", f"{model_name}_{dataset}.npy")
-    if os.path.exists(out):
-        print("exists, skipping", out); return out
+def embed_dataset(dataset, model_name="ecgfm", batch=64, device=None, workers=4, layers=None):
+    """layers (ecgfm only, e.g. ["cnn", 2, 12]): one pass, writes ecgfm-cnn_{dataset}.npy, ecgfm-L2_{dataset}.npy, ..."""
+    names = [f"ecgfm-{'cnn' if t == 'cnn' else f'L{t}'}" for t in layers] if layers else [model_name]
+    outs = [os.path.join(ROOT, "emb", f"{n}_{dataset}.npy") for n in names]
+    out = outs[0]
+    if any(os.path.exists(o) for o in outs):
+        print("exists, skipping", outs); return out
     load, fs, prep, embed = MODELS[model_name]
+    if layers: embed = lambda m, z, d: embed_layers(m, z, d, layers)
     device = device or ("mps" if torch.backends.mps.is_available() else "cpu")
     paths = list(build_index(dataset).record)
     model = load(device)
@@ -153,7 +177,8 @@ def embed_dataset(dataset, model_name="ecgfm", batch=64, device=None, workers=4)
             print(f"{dataset} {done}/{len(paths)} {done / (time.time() - t0):.1f} rec/s bad={nbad}", flush=True); nxt += 2000
     emb = np.concatenate(res).astype(np.float32)
     os.makedirs(os.path.dirname(out), exist_ok=True)
-    np.save(out + ".tmp.npy", emb); os.replace(out + ".tmp.npy", out)  # no partial file under the final name
+    for i, o in enumerate(outs):
+        np.save(o + ".tmp.npy", emb[:, i] if layers else emb); os.replace(o + ".tmp.npy", o)  # no partial file under the final name
     print(f"{dataset} done {emb.shape} bad(all-zero/non-finite)={nbad} -> {out}")
     return out
 
@@ -161,7 +186,10 @@ def embed_dataset(dataset, model_name="ecgfm", batch=64, device=None, workers=4)
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", default="ecgfm", choices=list(MODELS))
+    ap.add_argument("--layers", help='ecgfm only, comma list, e.g. "cnn,2,4,6,8,10,12"')
     ap.add_argument("datasets", nargs="+")
     a = ap.parse_args()
+    ly = [t if t == "cnn" else int(t) for t in a.layers.split(",")] if a.layers else None
+    assert not ly or a.model == "ecgfm", "--layers is ecgfm only"
     for d in a.datasets:
-        embed_dataset(d, a.model)
+        embed_dataset(d, a.model, layers=ly)
