@@ -8,3 +8,4 @@ scratch_models/
 __pycache__/
 .DS_Store
 results/cache/
+drafts/
