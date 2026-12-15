@@ -1,0 +1,9 @@
+.venv/
+data/
+scratch_models/
+*.pt
+*.npy
+*.npz
+__pycache__/
+.DS_Store
+results/cache/
