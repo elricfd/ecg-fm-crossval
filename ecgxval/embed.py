@@ -18,7 +18,7 @@ import argparse, os, sys, time
 import numpy as np, torch
 from einops import rearrange
 from scipy.signal import butter, decimate, firwin, filtfilt, sosfiltfilt
-from .data import ROOT, build_index, load_signal
+from .data import ROOT, build_index, load_signal, test_rows
 
 CK = os.path.join(os.path.dirname(__file__), "..", "scratch_models")
 CKPT = os.path.join(CK, "ckpt", "ecg-fm", "mimic_iv_ecg_physionet_pretrained.pt")
@@ -191,11 +191,6 @@ MODELS = {
     "hubert": (load_hubert, 500, preprocess_hubert, embed_hubert),
     "stmem": (load_stmem, 250, preprocess_stmem, embed_stmem),
 }
-
-
-def test_rows(df):
-    """rows of the padding check (padcheck.py): ptb-xl fold 10, chapman shaoxing"""
-    return (df.strat_fold == 10).values if "strat_fold" in df else (df.site == "shaoxing").values
 
 
 def embed_dataset(dataset, model_name="ecgfm", batch=64, device=None, workers=4, layers=None, pad_after=None, w5=False, subset=False):

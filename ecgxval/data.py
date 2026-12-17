@@ -68,6 +68,11 @@ def build_index(dataset, force=False):
     return df
 
 
+def test_rows(df):
+    """rows of the padding check: ptb-xl fold 10, chapman shaoxing"""
+    return (df.strat_fold == 10).values if "strat_fold" in df else (df.site == "shaoxing").values
+
+
 def _read_codetest(path):
     """'file.hdf5#i' -> ((12, n) mV at 400 Hz, standard lead order, zero padding stripped). the file stores I II III aVL aVF aVR
     (the readme inside data.zip says so; zenodo's description and the github readme list aVR aVL aVF, checked wrong by Einthoven/Goldberger

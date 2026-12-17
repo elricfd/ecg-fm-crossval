@@ -4,21 +4,12 @@ so replicate b is the same resample as in results/stmem*_boots.npz. writes resul
 run: .venv/bin/python -m ecgxval.stmem_reversal"""
 import os
 import numpy as np, pandas as pd
-from .data import ROOT, build_index
-from .probe import CS, RESULTS, _excl, auroc, fit_probe, resamples
+from .data import build_index
+from .padcheck import M3, padded, test_sets
+from .probe import CS, N_BOOT, RESULTS, _excl, auroc, emb, fit_probe, resamples
 
-M3 = ["STach", "IAVB", "RBBB"]
 CODE_SEED = [0, 3]  # codetest is the 4th test set in probe.main
-emb = lambda n, d: np.load(os.path.join(ROOT, "emb", f"{n}_{d}.npy")).astype(np.float64)
 ln = lambda X: (X - X.mean(1, keepdims=True)) / X.std(1, keepdims=True)  # per-sample norm over features, no affine (scaler absorbs it)
-
-
-def setup():
-    pt, co = build_index("ptbxl"), build_index("codetest")
-    kp, _ = _excl(pt)
-    ko, _ = _excl(co)
-    tr, va = (pt.strat_fold <= 8).values & kp, (pt.strat_fold == 9).values & kp
-    return pt, co[ko].reset_index(drop=True), ko, tr, va
 
 
 def scores(Xp, Xc, Yp, tr, va, cs=CS):
@@ -27,7 +18,7 @@ def scores(Xp, Xc, Yp, tr, va, cs=CS):
     return np.column_stack([m.decision_function(Xc) for m, _, _ in fits]), [c for _, c, _ in fits]
 
 
-def boot(Y, S, n_boot=1000, rows=None):
+def boot(Y, S, n_boot=N_BOOT, rows=None):
     """(n_boot, L) aurocs; rows restricts to a subset after resampling the full set (keeps pairing with the full-set replicates)"""
     out = []
     for idx in resamples(len(Y), None, n_boot, CODE_SEED):
@@ -50,24 +41,19 @@ def diff_rows(check, Y, Sa, Sb, a, b, rows=None):
     return out
 
 
-def mixed_padding(tr, va, draws=50, frac=538 / 823):
+def mixed_padding(draws=50, frac=538 / 823):
     """controlled test: in ptb-xl fold 10 and shaoxing, a random frac of records gets its -pad7 embedding (zeroed after 7.336 s, as a
     2934-sample code-test record), the rest stays original; probes trained on unmodified ptb-xl. also all-original and all-padded."""
-    from .embed import test_rows
-    pt, ch = build_index("ptbxl"), build_index("chapman")
-    kp, _ = _excl(pt)
-    kc, _ = _excl(ch, ch.sha256.duplicated().values)
-    sets = {"ptbxl_fold10": (pt, (pt.strat_fold == 10).values & kp, "ptbxl"), "chapman_shaoxing": (ch, (ch.site == "shaoxing").values & kc, "chapman")}
+    pt, tr, va, sets = test_sets()
     out = []
     for t in ["L8", "L12"]:
         Xp = emb(f"stmem-{t}", "ptbxl")
         fits = [fit_probe(Xp, pt[l].values, tr, va)[0] for l in M3]
-        for name, (df, keep, d) in sets.items():
-            sub = {r: k for k, r in enumerate(np.flatnonzero(test_rows(df)))}
+        for name, (df, keep, d, _) in sets.items():
             ix = np.flatnonzero(keep)
             Y = df[M3].values[ix]
             So, Sp = (np.column_stack([m.decision_function(X) for m in fits])
-                      for X in (emb(f"stmem-{t}", d)[ix], emb(f"stmem-{t}-pad7", d)[[sub[r] for r in ix]]))
+                      for X in (emb(f"stmem-{t}", d)[ix], padded(f"stmem-{t}", df, d, ix)))
             sc = lambda S: np.array([auroc(Y[:, j], S[:, j]) for j in range(3)])
             r = np.random.default_rng(0)  # same draws for both taps
             mix = np.array([sc(np.where((r.random(len(ix)) < frac)[:, None], Sp, So)) for _ in range(draws)])
@@ -106,7 +92,10 @@ def input_check(n=200):
 
 
 def main():
-    pt, co, ko, tr, va = setup()
+    pt, tr, va, _ = test_sets()
+    co = build_index("codetest")
+    ko, _ = _excl(co)
+    co = co[ko].reset_index(drop=True)
     Yp, Y = pt[M3].values, co[M3].values.astype(int)
     E = {t: (emb(f"stmem-{t}", "ptbxl"), emb(f"stmem-{t}", "codetest")[ko]) for t in ["L2", "L4", "L6", "L8", "L10", "L12"]}
     S, C = {}, {}
@@ -149,7 +138,7 @@ def main():
                              auc_stratified=np.average([auroc(y[g], s[g]) for g in (short, ~short)],
                                                        weights=[(y[g] == 1).sum() * (y[g] == 0).sum() for g in (short, ~short)]),
                              auroc_a=auroc(y, s)))
-    rows += mixed_padding(tr, va)
+    rows += mixed_padding()
     rows += input_check()
     df = pd.DataFrame(rows)
     df.to_csv(os.path.join(RESULTS, "stmem_codetest_reversal.csv"), index=False)

@@ -1,7 +1,8 @@
 #!/bin/sh
 # ptb-xl 1.0.3 + ecg-arrhythmia 1.0.0 (chapman-shaoxing/ningbo) from physionet's open s3 mirror, code-test from zenodo; resumable
 set -e
-cd "$(dirname "$0")/raw"
+mkdir -p "$(dirname "$0")/raw" && cd "$(dirname "$0")/raw"
+sha256() { if command -v sha256sum >/dev/null; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }  # fedora ships no shasum
 S3=https://physionet-open.s3.amazonaws.com
 
 # ptb-xl: one zip, keep 500 hz records and csvs
@@ -18,7 +19,7 @@ mkdir -p ecg-arrhythmia && cd ecg-arrhythmia
 curl -fs -o SHA256SUMS.txt $A/SHA256SUMS.txt
 awk '{print $2}' SHA256SUMS.txt | while read f; do [ -s "$f" ] || echo "$f"; done |
   xargs -P 32 -I{} curl -fs --create-dirs --retry 5 -o {} $A/{}
-awk '{print $1"  "$2}' SHA256SUMS.txt | shasum -a 256 -c --quiet - && echo chapman ok
+awk '{print $1"  "$2}' SHA256SUMS.txt | sha256 -c --quiet - && echo chapman ok
 
 # code-test (ribeiro 2020, zenodo 3765780, cc by 4.0): 827 tracings; data.zip md5 from the zenodo record
 mkdir -p ../code-test && cd ../code-test
