@@ -10,7 +10,11 @@ Macro AUROC at the validation-chosen layer (8 labels; CODE-test scores 3):
 | HuBERT-ECG L4 | 0.934 | 0.923 | 0.916 | 0.944 |
 | ST-MEM block 8 | 0.975 | 0.962 | 0.956 | 0.969 |
 
-ECG-FM at its default last layer scores 0.869 on Shaoxing, so layer choice changes the ranking. Method, confidence intervals, pretraining overlap, dataset errata and limitations: [FINDINGS.md](FINDINGS.md). Full tables: `results/compare.md`.
+ECG-FM at its default last layer scores 0.869 on Shaoxing, so layer choice changes the ranking:
+
+![Macro AUROC with 95% CI at the last layer and at the validation-chosen layer, per model and test set](figures/last_vs_chosen.png)
+
+Method, confidence intervals, pretraining overlap, dataset errata and limitations: [FINDINGS.md](FINDINGS.md). Full tables: `results/compare.md`.
 
 ## Setup
 
@@ -39,6 +43,8 @@ Layer sweep and the chosen-layer comparison in `results/compare.md`:
     .venv/bin/python -m ecgxval.probe hubert-L4      # once per tap
     .venv/bin/python -m ecgxval.probe --layers hubert
     .venv/bin/python -m ecgxval.probe --compare-chosen
+
+Figures (`figures/*.png`, drawn from the committed CSVs, no data or weights needed): `.venv/bin/python -m ecgxval.figures`.
 
 Padding checks (`results/padding_check.md`, `results/stmem_codetest_reversal.md`): `ecgxval/padcheck.py` and `ecgxval/stmem_reversal.py`, inputs listed in their docstrings.
 

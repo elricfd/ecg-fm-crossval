@@ -29,6 +29,10 @@ What this means:
 
 `ecgxval.embed` without `--layers` takes the last layer, which the ECG-FM commit message (`d7b11a5`) describes as the authors' probe protocol. For each model every tap was also probed (CNN or patch embedding, then blocks 2, 4, 6, 8, 10, 12). The tap with the highest mean fold-9 validation AUROC over the 8 labels was chosen. No test data were used. Chosen taps: ECG-FM L6 (validation 0.973), HuBERT-ECG L4 (0.947), ST-MEM block 8 (0.980).
 
+![8-label macro AUROC per transformer layer on PTB-XL fold 10, Shaoxing and Ningbo, one panel per model, band = 95% CI](figures/layer_sweep.png)
+
+![Macro AUROC with 95% CI at the last layer and at the validation-chosen layer, per model and test set](figures/last_vs_chosen.png)
+
 Macro AUROC over 8 labels, last layer vs chosen layer:
 
 | model | layer | PTB-XL fold 10 | Shaoxing | Ningbo |
@@ -103,6 +107,8 @@ c. Data hygiene in Chapman: 87 byte-identical duplicate recordings (found by SHA
 d. CODE-test lead order. The HDF5 stores leads as I, II, III, aVL, aVF, aVR. The readme inside the zip says this. The Zenodo page and the GitHub readme list aVR, aVL, aVF. The loader follows the zip readme (commit `40b5213`; the comment in `data.py` says the other order is wrong by Einthoven and Goldberger relations).
 
 e. CODE-test padding. Records are zero-padded to 4096 samples at 400 Hz. The loader strips the padding, then zero-pads at the end to 10 s like the other sets. 539 of 827 records are shorter than 10 s (538 are 2934 samples, 7.3 s), counted from the nonzero extent of `ecg_tracings.hdf5`. These end in about 2.7 s of zeros, which enter ECG-FM's and HuBERT-ECG's second 5 s half and ST-MEM's 9 s window. A controlled test (`results/padding_check.md`) padded PTB-XL fold 10 and Shaoxing the same way: macro AUROC falls 0.010 to 0.043 depending on model and layer, most for HuBERT-ECG at both taps and ECG-FM at L6. Using only the first 5 s avoids the padding and lifts CODE-test scores for ECG-FM L6 and HuBERT-ECG, but costs 0.01 to 0.02 on full-length sets, since it discards real signal. Anyone testing fixed-window models on CODE-test should handle the short records explicitly.
+
+![CODE-test 3-label macro AUROC with 95% CI: whole 10 s record against the first 5 s window, ECG-FM and HuBERT-ECG at the last and chosen layers](figures/codetest_padding.png)
 
 f. PTB-XL label mapping. SR and PAC are narrower than the Challenge 2021 mapping on purpose (SR excludes NORM-only records, PAC excludes SVARR), so PTB-XL and Chapman labels match in meaning. Any scp code counts as positive whatever its likelihood value.
 
