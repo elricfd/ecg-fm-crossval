@@ -1,6 +1,6 @@
 # Model comparison: PTB-XL -> Chapman linear probes
 
-Models: hubert-cnn, hubert-L2, hubert-L4, hubert-L6, hubert-L8, hubert-L10, hubert-L12. Per-model detail in `<model>_ptbxl_to_chapman.md`. AUROC with 95% percentile bootstrap CI (1000 resamples; patients for PTB-XL fold 10, records for Chapman). Macro = mean over the 8 labels scored in all three test sets (AF_AFL, SR, SB, STach, IAVB, RBBB, PVC, PAC). Paired differences use identical resample indices for every model (same seed, same rows), so the CI is on the difference of macro AUROCs computed on the same resamples.
+Models: hubert-cnn, hubert-L2, hubert-L4, hubert-L6, hubert-L8, hubert-L10, hubert-L12. Per-model detail in `<model>_ptbxl_to_chapman.csv`. AUROC with 95% percentile bootstrap CI (1000 resamples; patients for PTB-XL fold 10, records for Chapman). Macro = mean over the 8 labels scored in all three test sets (AF_AFL, SR, SB, STach, IAVB, RBBB, PVC, PAC). Paired differences use identical resample indices for every model (same seed, same rows), so the CI is on the difference of macro AUROCs computed on the same resamples.
 
 ## AUROC per label
 

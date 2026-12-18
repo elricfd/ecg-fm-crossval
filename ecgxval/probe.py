@@ -350,7 +350,7 @@ def compare(models, name="compare", intro=(), last=()):
     cell = lambda *a: _cell(out, *a)
     H =lambda first: "| " + first + " | " + " | ".join(f"{m} {t}" for t in sets for m in models) + " |\n|---|" + "---|" * (len(sets) * len(models))
     L = ["# Model comparison: PTB-XL -> Chapman" + (", CODE-test" if code else "") + " linear probes", "",
-         f"Models: {', '.join(models)}. Per-model detail in `<model>_ptbxl_to_chapman.md`. AUROC with 95% percentile bootstrap CI (1000 resamples; patients for PTB-XL fold 10, records for Chapman"
+         f"Models: {', '.join(models)}. Per-model detail in `<model>_ptbxl_to_chapman.csv`. AUROC with 95% percentile bootstrap CI (1000 resamples; patients for PTB-XL fold 10, records for Chapman"
          + (" and CODE-test, which has one exam per patient" if code else "") + "). "
          f"Macro = mean over the {len(mem)} labels scored in {', '.join(core)} ({', '.join(mem)})"
          + (f"; a second macro over the {len(mem4)} labels scored in all four test sets ({', '.join(mem4)}), because CODE-test annotates only AF, SB, STach, IAVB and RBBB and AF and SB have fewer than {MIN_POS} positives there" if code else "") + ". "
@@ -362,7 +362,7 @@ def compare(models, name="compare", intro=(), last=()):
               "as far as the documentation shows: CODE and CODE-15 (ST-MEM, HuBERT-ECG) hold exams from 2010-2016, but patient-level overlap is not documented (see the overlap table). "
               f"Scoring (n = {c0.n.iloc[0]} after removing {827 - c0.n.iloc[0]} aged under 18): " + ", ".join(
                   f"{l} {int(c0.n_pos[l])} positives" + ("" if c0.reported[l] else " (not scored)") for l in c0.index if pd.notna(c0.n_pos[l]))
-              + f"; SR, SA, LVH, PVC, PAC are not annotated and left out (not counted as negative).", ""]
+              + "; SR, SA, LVH, PVC, PAC are not annotated and left out (not counted as negative).", ""]
     L += ["## AUROC per label", "", H("label")]
     for l in labels:
         L.append(f"| {l} | " + " | ".join(cell(m, l, t) for t in sets for m in models) + " |")
@@ -447,7 +447,7 @@ def layers_report(prefix):
     last = ts[-1]
     mac = lambda m, t: pd.read_csv(os.path.join(RESULTS, f"{m}_ptbxl_to_chapman.csv")).query("label == 'MACRO:all' and test_set == @t").iloc[0]
     sets = ["chapman_shaoxing", "chapman_ningbo"]
-    para = (f"\nLayer chosen without test data: mean fold-9 validation AUROC over the 8 shared labels is "
+    para = ("\nLayer chosen without test data: mean fold-9 validation AUROC over the 8 shared labels is "
             + ", ".join(f"{t[len(prefix) + 1:]} {x:.3f}" for t, x in v.items()) + f", so validation picks {best[len(prefix) + 1:]}. "
             f"Its test numbers: " + ", ".join(f"{mac(best, t).auroc:.3f} {t[8:].capitalize()}" for t in sets) + "; drop " + " / ".join(f"{mac(best, t)['drop']:+.3f}" for t in sets)
             + f". Last layer ({last[len(prefix) + 1:]}): " + ", ".join(f"{mac(last, t).auroc:.3f} {t[8:].capitalize()}" for t in sets) + ".\n")
