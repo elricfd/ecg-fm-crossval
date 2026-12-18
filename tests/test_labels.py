@@ -2,7 +2,7 @@
 needs data/raw/challenge-partial/ptb-xl (any subset of the challenge ptb-xl headers) and ptb-xl from data/download.sh.
 run: .venv/bin/python tests/test_labels.py"""
 import glob, os, sys
-import numpy as np, pandas as pd
+import pandas as pd
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from ecgxval.labels import NAMES, ptbxl_targets, snomed_targets
 
