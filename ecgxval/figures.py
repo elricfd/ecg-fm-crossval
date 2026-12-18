@@ -6,6 +6,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import pandas as pd
 from matplotlib.lines import Line2D
+from .labels import NAMES
 from .probe import RESULTS, chosen, taps
 
 OUT = os.path.normpath(os.path.join(RESULTS, "..", "figures"))
@@ -69,6 +70,9 @@ def last_vs_chosen():
         rows = [(f"{MODELS[m]} (L{layer(best[m])})", macro(m, k).loc[s], macro(best[m], k).loc[s]) for m in MODELS]
         paired_dots(ax, rows, title + (", 3 labels" if s == "codetest" else ", 8 labels"))
         ax.set(xlim=(0.84, 1.0), xticks=[0.85, 0.9, 0.95, 1.0], xlabel="macro AUROC")
+        if s.startswith("chapman"):  # value labels on the pair the finding is about
+            for v, dy in ((rows[0][1].auroc, -0.16), (rows[0][2].auroc, 0.16)):
+                ax.text(v + 0.009, dy, f"{v:.3f}", va="center", fontsize=8)
     fig.legend(handles=[key(BG, "last layer (L12)"), key(INK, "validation-chosen layer (in brackets)")], loc="upper center", ncol=2, bbox_to_anchor=(0.5, 1.12))
     fig.savefig(os.path.join(OUT, "last_vs_chosen.png"))
 
@@ -85,7 +89,27 @@ def codetest_padding():
     fig.savefig(os.path.join(OUT, "codetest_padding.png"))
 
 
+def per_label():
+    """auroc per label at the chosen layers on every test set that scores it; line = range across sets"""
+    fill, ring = dict(ls="", ms=8.5, mec=BG, mew=1), dict(ls="", ms=6.5, mfc=BG, mec=INK, mew=1.5)
+    marks = {"ptbxl_fold10": dict(fill, marker="o", mfc=DIM), "chapman_shaoxing": dict(fill, marker="o", mfc=INK),
+             "chapman_ningbo": dict(ring, marker="o"), "codetest": dict(ring, marker="D")}
+    fig, axes = plt.subplots(1, 3, figsize=(9, 3.6), sharex=True, sharey=True)
+    for ax, (m, title) in zip(axes, MODELS.items()):
+        name = chosen(m)[0]
+        d = pd.read_csv(os.path.join(RESULTS, f"{name}_ptbxl_to_chapman.csv")).dropna(subset=["auroc"])
+        d = d[d.label.isin(NAMES)].pivot(index="label", columns="test_set", values="auroc").reindex(NAMES)
+        ax.hlines(range(len(NAMES)), d.min(axis=1), d.max(axis=1), color=DIM, lw=1.2)
+        for s, st in marks.items():
+            ax.plot(d[s], range(len(NAMES)), **st)
+        ax.set(title=f"{title} L{layer(name)}", xlim=(0.69, 1.01), xlabel="AUROC", yticks=range(len(NAMES)), yticklabels=NAMES, ylim=(len(NAMES) - 0.5, -0.5))
+        ax.tick_params(axis="y", length=0, labelcolor=INK)
+        ax.grid(axis="x")
+    fig.legend(handles=[Line2D([], [], label=SETS[s], **st) for s, st in marks.items()], loc="upper center", ncol=4, bbox_to_anchor=(0.5, 1.06))
+    fig.savefig(os.path.join(OUT, "per_label.png"))
+
+
 if __name__ == "__main__":
     os.makedirs(OUT, exist_ok=True)
-    layer_sweep(); last_vs_chosen(); codetest_padding()
+    layer_sweep(); last_vs_chosen(); codetest_padding(); per_label()
     print("wrote", sorted(os.listdir(OUT)))

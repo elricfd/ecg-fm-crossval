@@ -4,7 +4,7 @@ External validation of three open ECG foundation models (ECG-FM, HuBERT-ECG base
 
 Macro AUROC at the validation-chosen layer (8 labels; CODE-test scores 3):
 
-| model | PTB-XL fold 10 | Shaoxing | Ningbo | CODE-test (3 labels) |
+| model | PTB-XL fold 10 | Shaoxing | Ningbo | CODE-test |
 |---|---|---|---|---|
 | ECG-FM L6 | 0.972 | 0.945 | 0.943 | 0.952 |
 | HuBERT-ECG L4 | 0.934 | 0.923 | 0.916 | 0.944 |
