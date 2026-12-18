@@ -4,14 +4,14 @@ test on fold 10 (reference), on chapman's shaoxing and ningbo parts (external) a
 patient, annotated for 5 of the labels: the other labels are NaN there and never scored).
 excluded as row masks: chapman byte-identical duplicates (first kept), age under 18 (all datasets); missing age kept.
 run: .venv/bin/python -m ecgxval.probe ecgfm"""
-import os, sys, warnings
+import os, re, sys, warnings
 import numpy as np, pandas as pd
 from sklearn.exceptions import ConvergenceWarning
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import average_precision_score, roc_auc_score
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
-from .data import RAW, ROOT, build_index
+from .data import ROOT, build_index
 from .labels import NAMES
 
 CS = [1e-4, 1e-3, 1e-2, 1e-1, 1.0, 10.0]
@@ -153,8 +153,25 @@ def demographics(df, age_fill):
     return np.column_stack([df.age.fillna(age_fill), df.sex.map({"M": 0.0, "F": 1.0}).fillna(0.5)]).astype(float)
 
 
+def emb(name, dataset):
+    return np.load(os.path.join(ROOT, "emb", f"{name}_{dataset}.npy")).astype(np.float64)
+
+
 def _ci(r, k="auroc"):
     return "n/a" if pd.isna(r[k]) else f"{r[k]:.3f} [{r[k + '_lo']:.3f}, {r[k + '_hi']:.3f}]"
+
+
+def _cell(out, m, l, t, k="auroc", lo="lo", hi="hi"):
+    q = out[(out.model == m) & (out.label == l) & (out.test_set == t)]
+    return "n/a" if q.empty or pd.isna(q[k].iloc[0]) else f"{q[k].iloc[0]:.3f} [{q[lo].iloc[0]:.3f}, {q[hi].iloc[0]:.3f}]"
+
+
+def _pm(q):
+    return f"{q['auroc']:+.3f} [{q['lo']:+.3f}, {q['hi']:+.3f}]"
+
+
+def _hdr(first, cols):
+    return [f"| {first} | " + " | ".join(cols) + " |", "|---|" + "---|" * len(cols)]
 
 
 def _num(v):
@@ -229,7 +246,7 @@ def write_md(df, path, model, ref, exts, n_warn, info):
     S.append("AF and AFL are merged into AF_AFL because Chapman's Ningbo part codes AF as flutter."
              + (" Not scored (fewer than " + str(MIN_POS) + " positives): " + "; ".join(skipped) + "." if skipped else "")
              + (f" Not annotated in {CODE}: " + ", ".join(unann) + "." if unann else ""))
-    L += [""] + [x for x in S if x] + [PRETRAIN_NOTE[model.split('-')[0]]] if model.split('-')[0] in PRETRAIN_NOTE else []
+    L += ["", *[x for x in S if x]] + [PRETRAIN_NOTE[p] for p in [model.split("-")[0]] if p in PRETRAIN_NOTE]
     open(path, "w").write("\n".join(L) + "\n")
 
 
@@ -243,7 +260,7 @@ def _excl(d, dup=None):
 
 def main(model="ecgfm"):
     pt, ch, co = build_index("ptbxl"), build_index("chapman"), build_index(CODE)
-    Xp, Xc, Xo = (np.load(os.path.join(ROOT, "emb", f"{model}_{d}.npy")).astype(np.float64) for d in ("ptbxl", "chapman", CODE))
+    Xp, Xc, Xo = (emb(model, d) for d in ("ptbxl", "chapman", CODE))
     assert len(Xp) == len(pt) and len(Xc) == len(ch) and len(Xo) == len(co), (Xp.shape, len(pt), Xc.shape, len(ch), Xo.shape, len(co))
     assert np.isfinite(Xp).all() and np.isfinite(Xc).all() and np.isfinite(Xo).all(), "non-finite embeddings"
     kp, ep = _excl(pt)
@@ -260,13 +277,13 @@ def main(model="ecgfm"):
     ref = "ptbxl_fold10"
     cm = {f"chapman_{s}": ((ch.site == s).values & kc) for s in ("shaoxing", "ningbo")}
     exts = list(cm) + [CODE]  # CODE last: bootstrap seeds are indexed by position, so the other sets keep their earlier resamples
-    tests = lambda Dp_, Dc_, Do_, Ypp, Ycc, Yoo, tp: {ref: (Dp_[te], Ypp[te], tp), **{t: (Dc_[m], Ycc[m], None) for t, m in cm.items()}, CODE: (Do_[ko], Yoo[ko], None)}  # one exam per patient in CODE-test
-    df, boots, n_warn = run_probes(Xp, Yp, tr, va, tests(Xp, Xc, Xo, Yp, Yc, Yo, pid[te]), NAMES)
+    tests = lambda P, C, O, g: {ref: (P[te], Yp[te], g), **{t: (C[m], Yc[m], None) for t, m in cm.items()}, CODE: (O[ko], Yo[ko], None)}  # one exam per patient in CODE-test
+    df, boots, n_warn = run_probes(Xp, Yp, tr, va, tests(Xp, Xc, Xo, pid[te]), NAMES)
     df = add_drop(df, boots, ref, exts)
 
     # data.py blanks ptb-xl's anonymised age (over 89), so 90 there; chapman gaps get the training median
     Dp, Dc, Do = demographics(pt, 90), demographics(ch, pt.age[tr | va].median()), demographics(co, pt.age[tr | va].median())
-    base, _, base_warn = run_probes(Dp, Yp, tr, va, tests(Dp, Dc, Do, Yp, Yc, Yo, None), NAMES, n_boot=0)
+    base, _, base_warn = run_probes(Dp, Yp, tr, va, tests(Dp, Dc, Do, None), NAMES, n_boot=0)
     df = df.merge(base[["label", "test_set", "auroc"]].rename(columns={"auroc": "agesex_auroc"}), on=["label", "test_set"], how="left")
     df = macro_agesex(df)
     df.insert(0, "model", model)
@@ -293,13 +310,11 @@ def _paired(D, B, models, key, tsets, ix):
 
 def _tables(out, models, key, tsets, ref, paired):
     """drop table (rows models) and paired-difference table (rows model pairs) for one macro key"""
-    cell = lambda m, l, t, k="auroc", lo="lo", hi="hi": (lambda q: "n/a" if q.empty or pd.isna(q[k].iloc[0]) else f"{q[k].iloc[0]:.3f} [{q[lo].iloc[0]:.3f}, {q[hi].iloc[0]:.3f}]")(
-        out[(out.model == m) & (out.label == l) & (out.test_set == t)])
     ext = [t for t in tsets if t != ref]
-    L = ["Macro drop (external minus PTB-XL fold 10):", "", "| model | " + " | ".join(ext) + " |", "|---|" + "---|" * len(ext)]
-    L += [f"| {m} | " + " | ".join(cell(m, key, t, "drop", "drop_lo", "drop_hi") for t in ext) + " |" for m in models]
-    L += ["", "Paired difference in macro AUROC:", "", "| models | " + " | ".join(tsets) + " |", "|---|" + "---|" * len(tsets)]
-    L += [f"| {p} | " + " | ".join(cell(p, key, t) for t in tsets) + " |" for p in dict.fromkeys(q["model"] for q in paired)]
+    L = ["Macro drop (external minus PTB-XL fold 10):", "", *_hdr("model", ext)]
+    L += [f"| {m} | " + " | ".join(_cell(out, m, key, t, "drop", "drop_lo", "drop_hi") for t in ext) + " |" for m in models]
+    L += ["", "Paired difference in macro AUROC:", "", *_hdr("models", tsets)]
+    L += [f"| {p} | " + " | ".join(_cell(out, p, key, t) for t in tsets) + " |" for p in dict.fromkeys(q["model"] for q in paired)]
     return L
 
 
@@ -332,9 +347,8 @@ def compare(models, name="compare", intro=(), last=()):
     out = pd.DataFrame(rows + paired + paired4)
     out.to_csv(os.path.join(RESULTS, name + ".csv"), index=False)
 
-    cell = lambda m, l, t, k="auroc", lo="lo", hi="hi": (lambda q: "n/a" if q.empty or pd.isna(q[k].iloc[0]) else f"{q[k].iloc[0]:.3f} [{q[lo].iloc[0]:.3f}, {q[hi].iloc[0]:.3f}]")(
-        out[(out.model == m) & (out.label == l) & (out.test_set == t)])
-    H = lambda first: "| " + first + " | " + " | ".join(f"{m} {t}" for t in sets for m in models) + " |\n|---|" + "---|" * (len(sets) * len(models))
+    cell = lambda *a: _cell(out, *a)
+    H =lambda first: "| " + first + " | " + " | ".join(f"{m} {t}" for t in sets for m in models) + " |\n|---|" + "---|" * (len(sets) * len(models))
     L = ["# Model comparison: PTB-XL -> Chapman" + (", CODE-test" if code else "") + " linear probes", "",
          f"Models: {', '.join(models)}. Per-model detail in `<model>_ptbxl_to_chapman.md`. AUROC with 95% percentile bootstrap CI (1000 resamples; patients for PTB-XL fold 10, records for Chapman"
          + (" and CODE-test, which has one exam per patient" if code else "") + "). "
@@ -379,11 +393,10 @@ def compare(models, name="compare", intro=(), last=()):
     if code:
         S.append(f"Macro AUROC over the {len(mem4)} shared labels ({', '.join(mem4)}) on " + "; ".join(f"{t}: " + ", ".join(f"{m} {mac(m, t, 'MACRO:all4').auroc:.3f}" for m in models) for t in sets)
                  + "; macro drop on " + CODE + " " + ", ".join(f"{m} {mac(m, CODE, 'MACRO:all4')['drop']:+.3f}" for m in models) + ".")
-    sig = [f"{q['model']} on {q['test_set']} ({q['auroc']:+.3f} [{q['lo']:+.3f}, {q['hi']:+.3f}])" for q in paired if q["lo"] > 0 or q["hi"] < 0]
-    S.append(f"Paired macro differences over {len(mem)} labels whose CI excludes zero: " + ("; ".join(sig) if sig else "none") + ".")
+    sig = lambda ps: "; ".join(f"{q['model']} on {q['test_set']} ({_pm(q)})" for q in ps if q["lo"] > 0 or q["hi"] < 0) or "none"
+    S.append(f"Paired macro differences over {len(mem)} labels whose CI excludes zero: {sig(paired)}.")
     if code:
-        sig4 = [f"{q['model']} on {q['test_set']} ({q['auroc']:+.3f} [{q['lo']:+.3f}, {q['hi']:+.3f}])" for q in paired4 if q["lo"] > 0 or q["hi"] < 0]
-        S.append(f"Paired macro differences over the {len(mem4)} shared labels whose CI excludes zero: " + ("; ".join(sig4) if sig4 else "none") + ".")
+        S.append(f"Paired macro differences over the {len(mem4)} shared labels whose CI excludes zero: {sig(paired4)}.")
     sp = {m: (D[m][D[m].label.isin(labels) & D[m].reported].set_index(["label", "test_set"]).auroc) for m in models}
     spread = pd.concat(sp, axis=1).dropna()
     spread = (spread.max(axis=1) - spread.min(axis=1)).sort_values(ascending=False)
@@ -394,26 +407,16 @@ def compare(models, name="compare", intro=(), last=()):
         LD = {m: pd.read_csv(os.path.join(RESULTS, f"{m}_ptbxl_to_chapman.csv")) for m in last}
         LB = {m: np.load(os.path.join(RESULTS, f"{m}_ptbxl_to_chapman_boots.npz")) for m in last}
         lcode = all(CODE in set(d.test_set) for d in LD.values())
-        M = lambda m, t, k="MACRO:all": LD[m][(LD[m].label == k) & (LD[m].test_set == t)].iloc[0]
-        c = lambda r, k="auroc": f"{r[k]:.3f} [{r[k + '_lo']:.3f}, {r[k + '_hi']:.3f}]"
-        L += ["", "## Reference: last transformer layer (the original default embeddings)", "",
-              f"Macro AUROC over the same {len(mem)} labels, each model at its final layer, for comparison with the validation-chosen taps above.", "",
-              "| model | " + " | ".join(core) + " |", "|---|" + "---|" * len(core)]
-        L += [f"| {m} | " + " | ".join(c(M(m, t)) for t in core) + " |" for m in last]
-        L += ["", "| model | drop " + " | drop ".join(core[1:]) + " |", "|---|---|---|"]
-        L += [f"| {m} | " + " | ".join(c(M(m, t), "drop") for t in core[1:]) + " |" for m in last]
-        L += ["", "| models | " + " | ".join(core) + " |", "|---|" + "---|" * len(core)]
-        p3 = _paired(LD, LB, last, "MACRO:all", core, ix)
-        L += [f"| {pm} | " + " | ".join(f"{q['auroc']:+.3f} [{q['lo']:+.3f}, {q['hi']:+.3f}]" for q in p3 if q["model"] == pm) + " |" for pm in dict.fromkeys(q["model"] for q in p3)]
+        M = lambda m, t, k: LD[m][(LD[m].label == k) & (LD[m].test_set == t)].iloc[0]
+        blocks = [("MACRO:all", core, ix, f"Macro AUROC over the same {len(mem)} labels, each model at its final layer, for comparison with the validation-chosen taps above.")]
         if code and lcode:
-            L += ["", f"Same models over the {len(mem4)} labels shared by all four sets ({', '.join(mem4)}):", "",
-                  "| model | " + " | ".join(sets) + " |", "|---|" + "---|" * len(sets)]
-            L += [f"| {m} | " + " | ".join(c(M(m, t, "MACRO:all4")) for t in sets) + " |" for m in last]
-            L += ["", "| model | drop " + " | drop ".join(sets[1:]) + " |", "|---|" + "---|" * len(sets[1:])]
-            L += [f"| {m} | " + " | ".join(c(M(m, t, "MACRO:all4"), "drop") for t in sets[1:]) + " |" for m in last]
-            p4 = _paired(LD, LB, last, "MACRO:all4", sets, ix4)
-            L += ["", "| models | " + " | ".join(sets) + " |", "|---|" + "---|" * len(sets)]
-            L += [f"| {pm} | " + " | ".join(f"{q['auroc']:+.3f} [{q['lo']:+.3f}, {q['hi']:+.3f}]" for q in p4 if q["model"] == pm) + " |" for pm in dict.fromkeys(q["model"] for q in p4)]
+            blocks.append(("MACRO:all4", sets, ix4, f"Same models over the {len(mem4)} labels shared by all four sets ({', '.join(mem4)}):"))
+        L += ["", "## Reference: last transformer layer (the original default embeddings)"]
+        for k, ts, kix, head in blocks:
+            L += ["", head, "", *_hdr("model", ts)] + [f"| {m} | " + " | ".join(_ci(M(m, t, k)) for t in ts) + " |" for m in last]
+            L += ["", *_hdr("model", [f"drop {t}" for t in ts[1:]])] + [f"| {m} | " + " | ".join(_ci(M(m, t, k), "drop") for t in ts[1:]) + " |" for m in last]
+            p = _paired(LD, LB, last, k, ts, kix)
+            L += ["", *_hdr("models", ts)] + [f"| {pm} | " + " | ".join(_pm(q) for q in p if q["model"] == pm) + " |" for pm in dict.fromkeys(q["model"] for q in p)]
     open(os.path.join(RESULTS, name + ".md"), "w").write("\n".join(L) + "\n")
     print("\n".join(L))
 
@@ -426,9 +429,9 @@ def val_macro(m):
 
 
 def taps(prefix):
-    """probed taps of a model, e.g. hubert -> [hubert-cnn, hubert-L2, ...] in depth order"""
-    ts = [f[:-len("_ptbxl_to_chapman.csv")] for f in os.listdir(RESULTS) if f.startswith(prefix + "-") and f.endswith("_ptbxl_to_chapman.csv")]
-    return sorted(ts, key=lambda t: -1 if t.endswith("-cnn") or t.endswith("-patch") else int(t.split("-L")[1]))
+    """probed taps of a model, e.g. hubert -> [hubert-cnn, hubert-L2, ...] in depth order; -w5 / -pad7 variants left out"""
+    ms = [re.fullmatch(rf"{prefix}-(cnn|patch|L(\d+))_ptbxl_to_chapman\.csv", f) for f in os.listdir(RESULTS)]
+    return [m[0][:-len("_ptbxl_to_chapman.csv")] for m in sorted(filter(None, ms), key=lambda m: int(m[2] or -1))]
 
 
 def chosen(prefix):
