@@ -1,6 +1,6 @@
 # ECG model comparison
 
-The [results](results/compare.md) compare ECG-FM, HuBERT-ECG base and ST-MEM with each encoder frozen. The [README](README.md) gives the commands to repeat the comparison.
+The [results](results/compare.md) compare ECG-FM, HuBERT-ECG base and ST-MEM with each encoder frozen. See [reproduction instructions](#reproduce-the-comparison) for the data and model weights.
 
 ## Probe training and test sets
 
@@ -120,3 +120,62 @@ SR and PAC are narrower than the Challenge 2021 mapping on purpose (SR excludes 
 - Age+sex is the only baseline. There is no supervised end-to-end model for comparison.
 - AUROC measures discrimination. Calibration was not assessed.
 - Pretraining exposure differs by model (see [pretraining overlap](#pretraining-overlap)), so the PTB-XL fold-10 numbers for ECG-FM and HuBERT-ECG may be optimistic.
+
+## Redraw the figures
+
+Run these commands from the repository root on macOS or Linux. The figures use the [committed CSVs](results/). The probe test uses synthetic data.
+
+```sh
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install -r requirements.txt
+python tests/test_probe.py
+python -m ecgxval.figures
+```
+
+## Reproduce the comparison
+
+Start with the [environment above](#redraw-the-figures). [The download script](data/download.sh) fetches PTB-XL 1.0.3 (2.6 GB), ecg-arrhythmia 1.0.0 (5.3 GB) and CODE-test (218 MB). It checks SHA-256 for ecg-arrhythmia and MD5 for CODE-test.
+
+```sh
+sh data/download.sh
+python tests/test_data.py ptbxl chapman codetest
+```
+
+Download ECG-FM (MIT, 1.1 GB) and HuBERT-ECG base (CC BY-NC 4.0), then clone ST-MEM. Review the downloaded `hubert_ecg.py` before loading HuBERT-ECG. The loader executes it with `trust_remote_code=True`.
+
+```sh
+curl -fL --create-dirs -o scratch_models/ckpt/ecg-fm/mimic_iv_ecg_physionet_pretrained.pt \
+  https://huggingface.co/wanglab/ecg-fm/resolve/main/mimic_iv_ecg_physionet_pretrained.pt
+hf download Edoardo-Coppola/hubert-ecg-base --local-dir scratch_models/ckpt/hubert-ecg-base
+git clone https://github.com/bakqui/ST-MEM scratch_models/stmem_src
+mkdir -p scratch_models/ckpt/st-mem
+```
+
+Save the Encoder checkpoint linked in the [ST-MEM README](https://github.com/bakqui/ST-MEM#readme) as `scratch_models/ckpt/st-mem/st_mem_encoder.pth`. The VUNO checkpoint has no open licence.
+
+The comparison needs bootstrap results for each default model and each layer. Run the full sweep from a fresh checkout. If you resume a partial run, request only the missing layers for each dataset. The extractor skips a batch of layers if any requested file already exists.
+
+```sh
+(
+  set -e
+  for model in ecgfm hubert stmem
+  do
+    first=cnn
+    if [ "$model" = stmem ]; then first=patch; fi
+    python -m ecgxval.embed --model "$model" ptbxl chapman codetest
+    python -m ecgxval.probe "$model"
+    python -m ecgxval.embed --model "$model" --layers "$first,2,4,6,8,10,12" ptbxl chapman codetest
+    for layer in "$first" L2 L4 L6 L8 L10 L12
+    do
+      python -m ecgxval.probe "$model-$layer"
+    done
+    python -m ecgxval.probe --layers "$model"
+  done
+  python -m ecgxval.probe --compare-chosen
+)
+```
+
+The last command writes [compare.csv](results/compare.csv) and [compare.md](results/compare.md). Each probe also writes a Markdown report, including reports for layers omitted from this repository.
+
+[Padding checks](ecgxval/padcheck.py) require extra embeddings for padded records and five-second windows. The [ST-MEM analysis](ecgxval/stmem_reversal.py) uses the padded embeddings. For the remaining tests, [test_embed.py](tests/test_embed.py) needs PTB-XL and the weights, and [test_labels.py](tests/test_labels.py) lists the additional Challenge 2021 headers it uses.
