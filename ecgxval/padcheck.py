@@ -83,8 +83,8 @@ def part_b():
 
 def md_tables(a, b):
     f = lambda v, lo=None, hi=None: "n/a" if pd.isna(v) else f"{v:.3f}" if lo is None else f"{v:+.3f} [{lo:+.3f}, {hi:+.3f}]"
-    L = ["## A. Original vs zero-padded after 7.336 s (3668 samples at 500 Hz), probes trained on unmodified PTB-XL folds 1-9", "",
-         "Cells: original -> padded, then delta (padded minus original) with 95% paired bootstrap CI (1000 resamples, patients for PTB-XL, records for Shaoxing).", ""]
+    L = ["## Padding after 7.336 seconds", "",
+         "The probes trained on unmodified PTB-XL folds 1–9. Each cell gives AUROC before and after padding at sample 3668 (500 Hz), then the change with a paired 95% interval. The 1,000 bootstrap draws resample patients in PTB-XL and records in Shaoxing.", ""]
     A, D = a[a.part == "A"], a[a.part == "A-diff"]
     for t in A.test_set.unique():
         for labs, title in (("MACRO8 MACRO3 STach IAVB".split(), "macro and focus labels"), ("SB AF_AFL SR RBBB PVC PAC".split(), "other labels")):
@@ -93,14 +93,14 @@ def md_tables(a, b):
                 g = g.set_index("label")
                 L.append(f"| {m} | L{tap} | " + " | ".join(f"{g.original[l]:.3f} -> {g.padded[l]:.3f}; {f(g.delta[l], g.lo[l], g.hi[l])}" for l in labs) + " |")
             L.append("")
-        L += [f"{t}, delta of chosen tap minus delta of last layer (negative = chosen tap loses more):", "",
+        L += [f"{t} change at the selected layer minus change at L12. Negative values mean the selected layer lost more.", "",
               "| model | MACRO8 | MACRO3 | STach | IAVB | SB | AF_AFL |", "|---|---|---|---|---|---|---|"]
         for m, g in D[D.test_set == t].groupby("model", sort=False):
             g = g.set_index("label")
             L.append(f"| {m} L{g.tap.iloc[0]} - L12 | " + " | ".join(f(g.delta[l], g.lo[l], g.hi[l]) for l in "MACRO8 MACRO3 STach IAVB SB AF_AFL".split()) + " |")
         L.append("")
-    L += ["## B. First 5 s window only (no averaging over halves), normalised over those 5 s; probes retrained on PTB-XL folds 1-9", "",
-          "AUROC with 95% CI. 10s = existing pipeline (two halves, whole 10 s record normalised). MACRO3 = STach, IAVB, RBBB on CODE-test; MACRO8 = 8-label macro.", "",
+    L += ["## First five seconds", "",
+          "The 10s runs normalise the whole recording and average the two halves. The w5 runs normalise only the first half and refit the probes on folds 1–9. MACRO3 averages STach, IAVB and RBBB. MACRO8 covers the eight shared labels. Brackets give 95% intervals.", "",
           "| model | tap | variant | CODE-test MACRO3 | STach | IAVB | RBBB | PTB-XL f10 MACRO8 | Shaoxing MACRO8 | Ningbo MACRO8 |", "|---|---|---|---|---|---|---|---|---|---|"]
     for (m, tap, v), g in b.groupby(["model", "tap", "variant"], sort=False):
         c = lambda t, l: (lambda r: f"{r.auroc:.3f} [{r.lo:.3f}, {r.hi:.3f}]")(g[(g.test_set == t) & (g.label == l)].iloc[0])

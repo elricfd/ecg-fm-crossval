@@ -1,8 +1,8 @@
 # Padding check
 
-## A. Original vs zero-padded after 7.336 s (3668 samples at 500 Hz), probes trained on unmodified PTB-XL folds 1-9
+## Padding after 7.336 seconds
 
-Cells: original -> padded, then delta (padded minus original) with 95% paired bootstrap CI (1000 resamples, patients for PTB-XL, records for Shaoxing).
+The probes trained on unmodified PTB-XL folds 1–9. Each cell gives AUROC before and after padding at sample 3668 (500 Hz), then the change with a paired 95% interval. The 1,000 bootstrap draws resample patients in PTB-XL and records in Shaoxing.
 
 ptbxl_fold10, macro and focus labels:
 
@@ -26,7 +26,7 @@ ptbxl_fold10, other labels:
 | stmem | L12 | 0.962 -> 0.958; -0.004 [-0.014, +0.006] | 0.988 -> 0.986; -0.002 [-0.005, -0.000] | 0.908 -> 0.879; -0.029 [-0.039, -0.018] | 0.997 -> 0.997; -0.000 [-0.001, +0.000] | 0.993 -> 0.959; -0.034 [-0.063, -0.010] | 0.970 -> 0.905; -0.065 [-0.113, -0.026] |
 | stmem | L8 | 0.961 -> 0.946; -0.015 [-0.029, -0.006] | 0.988 -> 0.985; -0.003 [-0.010, +0.002] | 0.910 -> 0.878; -0.033 [-0.045, -0.022] | 0.998 -> 0.998; -0.000 [-0.001, +0.000] | 0.993 -> 0.973; -0.020 [-0.041, -0.004] | 0.973 -> 0.931; -0.042 [-0.090, -0.007] |
 
-ptbxl_fold10, delta of chosen tap minus delta of last layer (negative = chosen tap loses more):
+ptbxl_fold10 change at the selected layer minus change at L12. Negative values mean the selected layer lost more.
 
 | model | MACRO8 | MACRO3 | STach | IAVB | SB | AF_AFL |
 |---|---|---|---|---|---|---|
@@ -56,7 +56,7 @@ chapman_shaoxing, other labels:
 | stmem | L12 | 0.989 -> 0.987; -0.002 [-0.002, -0.001] | 0.994 -> 0.993; -0.001 [-0.001, -0.001] | 0.889 -> 0.879; -0.010 [-0.014, -0.005] | 0.979 -> 0.982; +0.003 [-0.000, +0.007] | 0.970 -> 0.924; -0.046 [-0.064, -0.031] | 0.936 -> 0.819; -0.117 [-0.139, -0.098] |
 | stmem | L8 | 0.958 -> 0.955; -0.003 [-0.005, -0.000] | 0.996 -> 0.995; -0.001 [-0.001, -0.000] | 0.873 -> 0.882; +0.009 [+0.004, +0.015] | 0.979 -> 0.981; +0.002 [-0.002, +0.006] | 0.974 -> 0.929; -0.045 [-0.063, -0.029] | 0.953 -> 0.882; -0.071 [-0.088, -0.055] |
 
-chapman_shaoxing, delta of chosen tap minus delta of last layer (negative = chosen tap loses more):
+chapman_shaoxing change at the selected layer minus change at L12. Negative values mean the selected layer lost more.
 
 | model | MACRO8 | MACRO3 | STach | IAVB | SB | AF_AFL |
 |---|---|---|---|---|---|---|
@@ -64,9 +64,9 @@ chapman_shaoxing, delta of chosen tap minus delta of last layer (negative = chos
 | hubert L4 - L12 | +0.006 [+0.002, +0.011] | +0.011 [+0.003, +0.020] | +0.003 [+0.002, +0.005] | -0.016 [-0.038, +0.009] | -0.016 [-0.019, -0.013] | +0.017 [+0.011, +0.022] |
 | stmem L8 - L12 | +0.008 [+0.005, +0.011] | -0.001 [-0.002, +0.001] | +0.002 [+0.002, +0.003] | -0.002 [-0.004, -0.001] | -0.001 [-0.003, +0.001] | +0.000 [-0.000, +0.001] |
 
-## B. First 5 s window only (no averaging over halves), normalised over those 5 s; probes retrained on PTB-XL folds 1-9
+## First five seconds
 
-AUROC with 95% CI. 10s = existing pipeline (two halves, whole 10 s record normalised). MACRO3 = STach, IAVB, RBBB on CODE-test; MACRO8 = 8-label macro.
+The 10s runs normalise the whole recording and average the two halves. The w5 runs normalise only the first half and refit the probes on folds 1–9. MACRO3 averages STach, IAVB and RBBB. MACRO8 covers the eight shared labels. Brackets give 95% intervals.
 
 | model | tap | variant | CODE-test MACRO3 | STach | IAVB | RBBB | PTB-XL f10 MACRO8 | Shaoxing MACRO8 | Ningbo MACRO8 |
 |---|---|---|---|---|---|---|---|---|---|
@@ -81,8 +81,10 @@ AUROC with 95% CI. 10s = existing pipeline (two halves, whole 10 s record normal
 
 ## Verdict
 
-Facts. Zeroing the signal after 7.336 s lowers ECG-FM L6 more than L12 on both test sets (8-label macro -0.025 vs -0.013 on PTB-XL fold 10, -0.032 vs -0.010 on Shaoxing; difference of deltas -0.022 [-0.026, -0.018] on Shaoxing), and the L6 loss on IAVB is -0.035 [-0.051, -0.021] on PTB-XL against -0.000 for L12. ECG-FM L12 STach does not fall (+0.015 on Shaoxing). HuBERT-ECG loses at both taps (IAVB -0.064 at L12, -0.055 at L4), with no consistent chosen-vs-last difference. ST-MEM loses about -0.015 to -0.02 on the 8-label macro at both taps, with chosen minus last of +0.002 [-0.002, +0.007] on PTB-XL; its STach and IAVB deltas are at most 0.006 in absolute value. In B, using only the first 5 s raises ECG-FM L6 on CODE-test from 0.952 to 0.988 (L12: 0.986 to 0.984) and HuBERT-ECG L4 from 0.944 to 0.966 (L12 0.908 to 0.938), while the 8-label macro on the other sets falls (ECG-FM L6: 0.945 to 0.927 on Shaoxing; HuBERT-ECG L4: 0.923 to 0.906).
+Padding reduced ECG-FM’s eight-label AUROC more at L6 than at L12. The extra loss was 0.012 on PTB-XL fold 10 and 0.022 on Shaoxing. The largest differences involved IAVB on PTB-XL and STach on Shaoxing. Restricting CODE-test to the first five seconds brought L6 from 0.952 to 0.988, close to L12 at 0.984. Both HuBERT-ECG layers also improved on CODE-test. On longer recordings the shorter window discards signal. In Shaoxing it cost ECG-FM L6 about 0.018 and HuBERT-ECG L4 about 0.017.
 
-Interpretation. For ECG-FM the hypothesis is supported: padding costs the chosen middle layer more than the last layer, mainly on IAVB (PTB-XL) and STach (Shaoxing), and removing the padded half closes the CODE-test gap (L6 0.988 vs L12 0.984, CIs overlap fully). For ST-MEM it is not supported by these data: the padding effect is small on STach and IAVB and similar across taps, so the 0.980 vs 0.969 CODE-test gap is not explained by padding. For HuBERT-ECG padding hurts both taps and the window change helps both. The w5 setting also discards the second half of real 10 s records, which costs 0.01 to 0.02 8-label macro elsewhere, so it fits CODE-test but is not a free improvement. Caveats: CODE-test has 28 to 37 positives per label; padding was applied to resampled signals as CODE-test records are, but PTB-XL and Shaoxing differ from CODE-test in population and rate distribution.
+ST-MEM lost similar amounts at both layers when every recording ended in padding. The [follow-up experiment](stmem_codetest_reversal.md) mixed padded and full-length records. The resulting offset in the scores affected L8 more than L12.
 
-Method notes. A: probes refit with the standard recipe (identical to the original training), applied to unmodified and padded test embeddings of the same records after the usual exclusions; bootstrap resamples are shared by original and padded (and by both taps for the chosen-minus-last differences). B: normalisation (ECG-FM per-lead z-score, HuBERT-ECG bandpass and min-max) is over the first 5 s only; probes retrained on w5 embeddings of PTB-XL folds 1-9; the 10s rows are the existing results (L12 from the unsuffixed ecgfm/hubert files). ST-MEM is skipped in B (needs a 9 s window).
+The [script](../ecgxval/padcheck.py) pads after resampling. It uses the same exclusions and bootstrap draws across layers and conditions. For five-second windows, ECG-FM standardises each lead and HuBERT-ECG applies its bandpass filter and min-max scaling within the window. The ten-second L12 results come from the unsuffixed files. ST-MEM needs nine seconds, so it has no five-second run.
+
+CODE-test has only 28 to 37 positives per scored label. The PTB-XL and Shaoxing experiments mimic the padding, but the populations and heart rate distributions differ.

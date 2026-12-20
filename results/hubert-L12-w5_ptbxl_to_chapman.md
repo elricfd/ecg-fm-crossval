@@ -1,8 +1,14 @@
-# hubert-L12-w5 linear probes: PTB-XL -> Chapman (Shaoxing, Ningbo)
+# hubert-L12-w5 linear probes
 
-Frozen hubert-L12-w5 embeddings, one logistic regression per label on standardised features. Train: PTB-XL folds 1-8; C per label from [0.0001, 0.001, 0.01, 0.1, 1.0, 10.0] by fold-9 AUROC; scaler and probe refit on folds 1-9. Test sets: ptbxl_fold10 (n=2185), chapman_shaoxing (n=10090), chapman_ningbo (n=32929), codetest (n=823). 95% CI: percentile bootstrap, 1000 resamples (patients for PTB-XL, records for Chapman and CODE-test, which has one exam per patient), probe fixed; drop = external minus ptbxl_fold10 AUROC, CI from paired bootstrap replicates. A label is scored on a test set with at least 20 positives there. age+sex = logistic regression on age and sex alone, same splits. Convergence warnings: 0.
+AUROC with 95% intervals from 1,000 bootstrap samples. Drop is external AUROC minus PTB-XL fold 10. The baseline uses age and sex. Each label needs 20 positives per test set.
 
-Exclusions (row masks, embeddings untouched): PTB-XL 21799 records, 133 aged under 18 removed. Chapman 45150 records, 87 byte-identical duplicates of an earlier record removed (first kept), 2097 aged under 18 removed, 2131 removed in total. Records with missing age are kept (PTB-XL 293, anonymised over 89; Chapman 55); age+sex fills them with 90 (PTB-XL) or the training median (Chapman). CODE-test 827 records, 4 aged under 18 removed, 0 with missing age. CODE-test annotates 5 of the labels; the others are not annotated (n/a), never counted as negative.
+Test sample (ptbxl_fold10 2,185, chapman_shaoxing 10,090, chapman_ningbo 32,929, codetest 823). All probes fitted without convergence warnings.
+
+PTB-XL excluded 133 minors from 21,799 records. Chapman excluded 2,131 of 45,150 (87 duplicates and 2,097 minors, with overlap). The analysis kept records with missing ages (293 in PTB-XL and 55 in Chapman).
+
+CODE-test excluded 4 minors from 827 records. Age was missing for 0 records. Unannotated labels count as missing.
+
+[Data](hubert-L12-w5_ptbxl_to_chapman.csv) · [Methods](../FINDINGS.md#probe-training-and-test-sets) · [Pretraining](../FINDINGS.md#pretraining-overlap)
 
 | label | ptbxl_fold10 n_pos | AUROC [CI] | age+sex | chapman_shaoxing n_pos | AUROC [CI] | age+sex | chapman_ningbo n_pos | AUROC [CI] | age+sex | codetest n_pos | AUROC [CI] | age+sex | drop chapman_shaoxing | drop chapman_ningbo | drop codetest |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
@@ -21,11 +27,4 @@ Exclusions (row masks, embeddings untouched): PTB-XL 21799 records, 133 aged und
 | macro, ptbxl_fold10 + Chapman sites (8 labels) |  | 0.900 [0.887, 0.913] | 0.681 |  | 0.888 [0.882, 0.894] | 0.659 |  | 0.884 [0.880, 0.887] | 0.664 |  |  |  | -0.012 [-0.026, 0.002] | -0.017 [-0.030, -0.003] |  |
 | macro, all four (3 labels) |  | 0.942 [0.924, 0.957] | 0.709 |  | 0.909 [0.898, 0.918] | 0.615 |  | 0.906 [0.901, 0.911] | 0.624 |  | 0.938 [0.918, 0.957] | 0.637 | -0.033 [-0.052, -0.013] | -0.035 [-0.052, -0.017] | -0.003 [-0.028, 0.022] |
 
-Macro AUROC over the 8 labels scored in ptbxl_fold10, chapman_shaoxing, chapman_ningbo is 0.900 [0.887, 0.913] on ptbxl_fold10, 0.888 [0.882, 0.894] on chapman_shaoxing, 0.884 [0.880, 0.887] on chapman_ningbo.
-Macro AUROC over the 3 labels scored in all four test sets (STach,IAVB,RBBB) is 0.942 [0.924, 0.957] on ptbxl_fold10, 0.909 [0.898, 0.918] on chapman_shaoxing, 0.906 [0.901, 0.911] on chapman_ningbo, 0.938 [0.918, 0.957] on codetest.
-Macro drop vs ptbxl_fold10: chapman_shaoxing -0.012 [-0.026, 0.002] over 8 labels; chapman_ningbo -0.008 [-0.021, 0.005] over 10 labels; codetest -0.003 [-0.028, 0.022] over 3 labels.
-Largest per-label drops: chapman_shaoxing: IAVB (-0.066), PAC (-0.041), PVC (-0.036); chapman_ningbo: IAVB (-0.088), PVC (-0.034), PAC (-0.022); codetest: RBBB (-0.008), IAVB (-0.005), STach (+0.004).
-Labels where the two Chapman sites differ by more than 0.1 AUROC: none.
-Age and sex alone give macro AUROC 0.681 on ptbxl_fold10, 0.659 on chapman_shaoxing, 0.664 on chapman_ningbo, 0.637 on codetest over the same labels (the shared-label macro on codetest); probe AUROC is not above age+sex for PAC on chapman_shaoxing, SA on chapman_ningbo, PAC on chapman_ningbo.
-AF and AFL are merged into AF_AFL because Chapman's Ningbo part codes AF as flutter. Not scored (fewer than 20 positives): SA on chapman_shaoxing (0 positives); LVH on chapman_shaoxing (15 positives); AF_AFL on codetest (13 positives); SB on codetest (15 positives). Not annotated in codetest: SR, SA, LVH, PVC, PAC.
-HuBERT-ECG (medRxiv 2024.11.14.24317328, v July 2025) was pretrained, without labels, on PTB-XL, Chapman, Ningbo, CODE, CPSC, PTB, Georgia, Hefei, SPH and MIMIC-IV-ECG, so none of PTB-XL fold 10, Shaoxing and Ningbo is unseen data for this model. It also saw CODE, whose exams date from 2010-2016; CODE-test exams are from April-September 2018 and the patient-level overlap is not documented.
+The four-dataset comparison averages AUROC over STach, IAVB, RBBB.

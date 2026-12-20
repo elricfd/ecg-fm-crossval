@@ -1,10 +1,12 @@
-# Model comparison: PTB-XL -> Chapman, CODE-test linear probes
+# Linear probe comparison
 
-Models: ecgfm-L6, hubert-L4, stmem-L8. Per-model detail in `<model>_ptbxl_to_chapman.csv`. AUROC with 95% percentile bootstrap CI (1000 resamples; patients for PTB-XL fold 10, records for Chapman and CODE-test, which has one exam per patient). Macro = mean over the 8 labels scored in ptbxl_fold10, chapman_shaoxing, chapman_ningbo (AF_AFL, SR, SB, STach, IAVB, RBBB, PVC, PAC); a second macro over the 3 labels scored in all four test sets (STach, IAVB, RBBB), because CODE-test annotates only AF, SB, STach, IAVB and RBBB and AF and SB have fewer than 20 positives there. Paired differences use identical resample indices for every model (same seed, same rows), so the CI is on the difference of macro AUROCs computed on the same resamples.
+PTB-XL fold 9 determined the layer for each model. Mean validation AUROC was [ecgfm-L6](ecgfm_layers.md) 0.973, [hubert-L4](hubert_layers.md) 0.947, [stmem-L8](stmem_layers.md) 0.980.
 
-Each model is shown at the tap chosen without test data: the tap with the highest mean fold-9 validation AUROC over the 8 shared labels (`val_auroc` of the ptbxl_fold10 rows, best C per label), taps compared per model in `ecgfm_layers.md`, `hubert_layers.md`, `stmem_layers.md`. Neither Chapman site was used to choose a layer. Tap names: `<model>-L<k>` is the output of transformer block k (ECG-FM and HuBERT-ECG: 12 post-LN layers; ST-MEM: 12 pre-norm blocks, final norm applied only at L12). Chosen: ecgfm-L6 (validation macro 0.973); hubert-L4 (validation macro 0.947); stmem-L8 (validation macro 0.980).
+AUROC and 95% intervals use 1,000 bootstrap samples. Model differences use the same draws. The 8 shared labels across PTB-XL and both Chapman sites are AF_AFL, SR, SB, STach, IAVB, RBBB, PVC, PAC.
 
-CODE-test (Ribeiro et al. 2020, 827 tracings recorded April-September 2018, Zenodo 3765780) is the only test set here that none of the three models saw in pretraining, as far as the documentation shows: CODE and CODE-15 (ST-MEM, HuBERT-ECG) hold exams from 2010-2016, but patient-level overlap is not documented (see the overlap table). Scoring (n = 823 after removing 4 aged under 18): AF_AFL 13 positives (not scored), SB 15 positives (not scored), STach 37 positives, IAVB 28 positives, RBBB 34 positives; SR, SA, LVH, PVC, PAC are not annotated and left out (not counted as negative).
+The four-dataset comparison averages AUROC over STach, IAVB, RBBB. Other CODE-test labels lack annotations or have fewer than 20 positives.
+
+[Data](compare.csv) · [Methods](../FINDINGS.md#probe-training-and-test-sets) · [Pretraining](../FINDINGS.md#pretraining-overlap)
 
 ## AUROC per label
 
@@ -20,12 +22,12 @@ CODE-test (Ribeiro et al. 2020, 827 tracings recorded April-September 2018, Zeno
 | LVH | 0.903 [0.884, 0.922] | 0.873 [0.849, 0.896] | 0.924 [0.908, 0.939] | n/a | n/a | n/a | 0.863 [0.850, 0.877] | 0.930 [0.921, 0.939] | 0.824 [0.808, 0.839] | n/a | n/a | n/a |
 | PVC | 0.991 [0.988, 0.994] | 0.992 [0.988, 0.995] | 0.993 [0.990, 0.996] | 0.955 [0.939, 0.968] | 0.976 [0.964, 0.985] | 0.974 [0.961, 0.985] | 0.951 [0.943, 0.959] | 0.973 [0.968, 0.978] | 0.977 [0.971, 0.981] | n/a | n/a | n/a |
 | PAC | 0.976 [0.960, 0.988] | 0.762 [0.669, 0.846] | 0.973 [0.962, 0.982] | 0.869 [0.843, 0.894] | 0.716 [0.684, 0.748] | 0.953 [0.936, 0.967] | 0.879 [0.868, 0.890] | 0.723 [0.707, 0.739] | 0.942 [0.934, 0.949] | n/a | n/a | n/a |
-| **macro (8 labels)** | 0.972 [0.967, 0.976] | 0.934 [0.921, 0.946] | 0.975 [0.971, 0.979] | 0.945 [0.941, 0.949] | 0.923 [0.918, 0.929] | 0.962 [0.959, 0.965] | 0.943 [0.941, 0.945] | 0.916 [0.913, 0.919] | 0.956 [0.954, 0.957] | n/a | n/a | n/a |
-| **macro (3 labels shared by all four sets: STach, IAVB, RBBB)** | 0.989 [0.985, 0.992] | 0.975 [0.964, 0.983] | 0.992 [0.988, 0.994] | 0.973 [0.969, 0.977] | 0.943 [0.934, 0.951] | 0.982 [0.979, 0.985] | 0.977 [0.974, 0.979] | 0.940 [0.936, 0.944] | 0.985 [0.983, 0.986] | 0.952 [0.935, 0.967] | 0.944 [0.916, 0.966] | 0.969 [0.960, 0.977] |
+| macro (8 labels) | 0.972 [0.967, 0.976] | 0.934 [0.921, 0.946] | 0.975 [0.971, 0.979] | 0.945 [0.941, 0.949] | 0.923 [0.918, 0.929] | 0.962 [0.959, 0.965] | 0.943 [0.941, 0.945] | 0.916 [0.913, 0.919] | 0.956 [0.954, 0.957] | n/a | n/a | n/a |
+| macro (3 labels shared by all four sets: STach, IAVB, RBBB) | 0.989 [0.985, 0.992] | 0.975 [0.964, 0.983] | 0.992 [0.988, 0.994] | 0.973 [0.969, 0.977] | 0.943 [0.934, 0.951] | 0.982 [0.979, 0.985] | 0.977 [0.974, 0.979] | 0.940 [0.936, 0.944] | 0.985 [0.983, 0.986] | 0.952 [0.935, 0.967] | 0.944 [0.916, 0.966] | 0.969 [0.960, 0.977] |
 
 ## Macro over 8 labels (sets other than CODE-test)
 
-Macro drop (external minus PTB-XL fold 10):
+Change from PTB-XL fold 10
 
 | model | chapman_shaoxing | chapman_ningbo |
 |---|---|---|
@@ -33,7 +35,7 @@ Macro drop (external minus PTB-XL fold 10):
 | hubert-L4 | -0.011 [-0.024, 0.003] | -0.018 [-0.030, -0.005] |
 | stmem-L8 | -0.013 [-0.018, -0.007] | -0.019 [-0.023, -0.015] |
 
-Paired difference in macro AUROC:
+Paired differences in macro AUROC
 
 | models | ptbxl_fold10 | chapman_shaoxing | chapman_ningbo |
 |---|---|---|---|
@@ -43,7 +45,7 @@ Paired difference in macro AUROC:
 
 ## Macro over the 3 labels shared by all four sets
 
-Macro drop (external minus PTB-XL fold 10):
+Change from PTB-XL fold 10
 
 | model | chapman_shaoxing | chapman_ningbo | codetest |
 |---|---|---|---|
@@ -51,7 +53,7 @@ Macro drop (external minus PTB-XL fold 10):
 | hubert-L4 | -0.032 [-0.044, -0.020] | -0.035 [-0.044, -0.022] | -0.031 [-0.060, -0.006] |
 | stmem-L8 | -0.010 [-0.014, -0.005] | -0.007 [-0.010, -0.003] | -0.023 [-0.032, -0.014] |
 
-Paired difference in macro AUROC:
+Paired differences in macro AUROC
 
 | models | ptbxl_fold10 | chapman_shaoxing | chapman_ningbo | codetest |
 |---|---|---|---|---|
@@ -59,27 +61,9 @@ Paired difference in macro AUROC:
 | ecgfm-L6 - stmem-L8 | -0.003 [-0.005, -0.001] | -0.009 [-0.013, -0.005] | -0.008 [-0.010, -0.006] | -0.016 [-0.029, -0.006] |
 | hubert-L4 - stmem-L8 | -0.017 [-0.028, -0.009] | -0.039 [-0.047, -0.032] | -0.045 [-0.049, -0.041] | -0.025 [-0.049, -0.005] |
 
-## Pretraining overlap (seen in unlabelled pretraining)
+The largest AUROC ranges were SA on chapman_ningbo (0.258), PAC on chapman_shaoxing (0.237), PAC on chapman_ningbo (0.220).
 
-| model | PTB-XL | Chapman | Ningbo | CODE/CODE-15 | MIMIC-IV-ECG | CODE-test |
-|---|---|---|---|---|---|---|
-| ecgfm-L6 | seen | seen | seen | not listed | seen | not seen* |
-| hubert-L4 | seen | seen | seen | seen | seen | not seen* |
-| stmem-L8 | not seen | seen | seen | seen | not listed | not seen* |
-
-not listed = not among the datasets recorded for that model here, not a claim of absence. HuBERT-ECG also saw CPSC, PTB, Georgia, Hefei, SPH. ST-MEM is the only model that did not see PTB-XL, so its PTB-XL fold-10 number is the only in-distribution figure not on pretraining data.
-* CODE-test is not a listed pretraining source of any of the three models. Its exams were recorded April-September 2018; CODE (training and validation of Ribeiro et al.) and CODE-15 cover 2010-2016 (Ribeiro et al. 2020, Nat Commun 11:1760, Methods: "the data (for patients above 16 years old) obtained between 2010 and 2016 were used in the training and validation set and, from April to September 2018, in the test set"; CODE-15 Zenodo 4916206: "collected ... in the period between 2010 and 2016"). No exam is shared by date. Neither paper nor Zenodo record says whether a CODE-test patient also has an earlier exam in CODE or CODE-15: CODE-test carries no patient ids (only age and sex), so patient-level overlap cannot be checked here. CODE-test is therefore unseen at exam level for all three models, unverified at patient level.
-
-Macro AUROC (8 labels) on ptbxl_fold10: ecgfm-L6 0.972, hubert-L4 0.934, stmem-L8 0.975.
-On chapman_shaoxing: ecgfm-L6 0.945, hubert-L4 0.923, stmem-L8 0.962; macro drop ecgfm-L6 -0.027, hubert-L4 -0.011, stmem-L8 -0.013.
-On chapman_ningbo: ecgfm-L6 0.943, hubert-L4 0.916, stmem-L8 0.956; macro drop ecgfm-L6 -0.029, hubert-L4 -0.018, stmem-L8 -0.019.
-Macro AUROC over the 3 shared labels (STach, IAVB, RBBB) on ptbxl_fold10: ecgfm-L6 0.989, hubert-L4 0.975, stmem-L8 0.992; chapman_shaoxing: ecgfm-L6 0.973, hubert-L4 0.943, stmem-L8 0.982; chapman_ningbo: ecgfm-L6 0.977, hubert-L4 0.940, stmem-L8 0.985; codetest: ecgfm-L6 0.952, hubert-L4 0.944, stmem-L8 0.969; macro drop on codetest ecgfm-L6 -0.037, hubert-L4 -0.031, stmem-L8 -0.023.
-Paired macro differences over 8 labels whose CI excludes zero: ecgfm-L6 - hubert-L4 on ptbxl_fold10 (+0.038 [+0.027, +0.051]); ecgfm-L6 - stmem-L8 on ptbxl_fold10 (-0.003 [-0.006, -0.001]); hubert-L4 - stmem-L8 on ptbxl_fold10 (-0.041 [-0.054, -0.030]); ecgfm-L6 - hubert-L4 on chapman_shaoxing (+0.022 [+0.017, +0.028]); ecgfm-L6 - stmem-L8 on chapman_shaoxing (-0.017 [-0.021, -0.014]); hubert-L4 - stmem-L8 on chapman_shaoxing (-0.039 [-0.044, -0.034]); ecgfm-L6 - hubert-L4 on chapman_ningbo (+0.027 [+0.024, +0.029]); ecgfm-L6 - stmem-L8 on chapman_ningbo (-0.013 [-0.015, -0.011]); hubert-L4 - stmem-L8 on chapman_ningbo (-0.040 [-0.042, -0.037]).
-Paired macro differences over the 3 shared labels whose CI excludes zero: ecgfm-L6 - hubert-L4 on ptbxl_fold10 (+0.014 [+0.006, +0.025]); ecgfm-L6 - stmem-L8 on ptbxl_fold10 (-0.003 [-0.005, -0.001]); hubert-L4 - stmem-L8 on ptbxl_fold10 (-0.017 [-0.028, -0.009]); ecgfm-L6 - hubert-L4 on chapman_shaoxing (+0.030 [+0.023, +0.038]); ecgfm-L6 - stmem-L8 on chapman_shaoxing (-0.009 [-0.013, -0.005]); hubert-L4 - stmem-L8 on chapman_shaoxing (-0.039 [-0.047, -0.032]); ecgfm-L6 - hubert-L4 on chapman_ningbo (+0.037 [+0.033, +0.041]); ecgfm-L6 - stmem-L8 on chapman_ningbo (-0.008 [-0.010, -0.006]); hubert-L4 - stmem-L8 on chapman_ningbo (-0.045 [-0.049, -0.041]); ecgfm-L6 - stmem-L8 on codetest (-0.016 [-0.029, -0.006]); hubert-L4 - stmem-L8 on codetest (-0.025 [-0.049, -0.005]).
-Largest between-model spread in single-label AUROC: SA on chapman_ningbo (0.258), PAC on chapman_shaoxing (0.237), PAC on chapman_ningbo (0.220).
-The seen/unseen split does not isolate pretraining exposure: models also differ in architecture, size and pretraining corpus, and each probe is trained on PTB-XL.
-
-## Reference: last transformer layer (the original default embeddings)
+## Last transformer layer
 
 Macro AUROC over the same 8 labels, each model at its final layer, for comparison with the validation-chosen taps above.
 

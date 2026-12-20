@@ -1,12 +1,16 @@
 # ECG model comparison
 
-The [results](results/compare.md) compare ECG-FM, HuBERT-ECG base and ST-MEM with each encoder frozen. See [reproduction instructions](#reproduce-the-comparison) for the data and model weights.
+ECG-FM ranked below HuBERT-ECG at both Chapman sites when the probes used the last layer. Using the layer selected on PTB-XL reversed that order. ST-MEM ranked first either way. See the [paired estimates](results/compare.md) or [repeat the comparison](#reproduce-the-comparison).
 
 ## Probe training and test sets
 
-For each model and each label, one logistic regression is trained on standardised embeddings from PTB-XL folds 1-8, C is chosen from six values by fold-9 AUROC, and scaler and probe are refit on folds 1-9. Test sets: PTB-XL fold 10, Chapman-Shaoxing, Chapman-Ningbo (PhysioNet ecg-arrhythmia, split by site) and CODE-test (827 tracings). Ten shared labels are defined in `ecgxval/labels.py` (AF_AFL, SR, SB, STach, SA, IAVB, RBBB, LVH, PVC, PAC). A label is scored on a test set only with at least 20 positives there. The main macro averages the 8 labels scored on PTB-XL fold 10 and both Chapman sites. A second macro averages the 3 labels CODE-test can score (STach, IAVB, RBBB).
+Each encoder stayed frozen. For each of the [ten labels](ecgxval/labels.py), the probe fitted a logistic regression to standardised embeddings from PTB-XL folds 1–8. Fold 9 selected the regularisation parameter C from 0.0001, 0.001, 0.01, 0.1, 1 and 10 by AUROC. The final fit used folds 1–9 for both the scaler and the probe.
 
-Exclusions: 87 byte-identical duplicate Chapman records (first kept), records aged under 18 (133 in PTB-XL, 2097 in Chapman, 4 in CODE-test). Test sizes: PTB-XL fold 10 n=2185, Shaoxing n=10090, Ningbo n=32929, CODE-test n=823. CIs are 95% percentile bootstraps with 1000 resamples (patients for PTB-XL, records for Chapman and CODE-test). Model differences use identical resample indices, so the CI is on the paired difference.
+A test set needed at least 20 positives per label. PTB-XL fold 10 and both Chapman sites shared eight eligible labels (AF_AFL, SR, SB, STach, IAVB, RBBB, PVC and PAC). The four-way comparison averages AUROC for STach, IAVB and RBBB. Shaoxing had no SA positives and only 15 LVH positives. The separate PTB-XL versus Ningbo comparison uses all ten labels. CODE-test also annotates AF and SB, but only 13 and 15 records were positive. Unannotated labels count as missing.
+
+The analysis excluded patients under 18 (133 PTB-XL, 2,097 Chapman, 4 CODE-test) and kept the first copy of each identical Chapman waveform. The 87 duplicates overlap with the age exclusions. The age and sex baseline used the same splits. It assigned 90 to the 293 masked PTB-XL ages above 89 and the training median to the 55 missing Chapman ages.
+
+The test sets contained 2,185 records from PTB-XL fold 10, 10,090 from Shaoxing, 32,929 from Ningbo and 823 from CODE-test. Each 95% percentile interval uses 1,000 bootstrap draws with the probes fixed. Sampling was by patient for PTB-XL and by recording elsewhere. Paired differences use the same draws across models. A negative change from fold 10 means lower AUROC at the external site.
 
 ## Pretraining overlap
 
@@ -16,22 +20,21 @@ Exclusions: 87 byte-identical duplicate Chapman records (first kept), records ag
 | HuBERT-ECG | seen | seen | seen | seen | seen | not seen |
 | ST-MEM | not seen | seen | seen | seen | not listed | not seen |
 
-"Not listed" means the dataset is not among those recorded for that model here. It is not a claim of absence. HuBERT-ECG also saw CPSC, PTB, Georgia, Hefei and SPH.
+All three encoders used unlabelled Chapman data. ECG-FM used the Challenge 2021 release. ST-MEM used CODE-15 and both Chapman sites, without PTB-XL. HuBERT-ECG used CODE. The [HuBERT-ECG paper](https://doi.org/10.1101/2024.11.14.24317328) (July 2025 version) also lists CPSC, PTB, Georgia, Hefei and SPH. “Not listed” means exposure is unknown.
 
-- Only ST-MEM has an in-distribution PTB-XL fold-10 number that is not on pretraining data.
-- For the Chapman sites, every model saw the data, without labels. The cross-site drop measures label and population shift for the probe, with the encoder already exposed.
-- CODE-test (exams April-September 2018) is unseen at exam level for all three models. CODE and CODE-15 hold exams from 2010-2016. CODE-test has no patient ids, so overlap at patient level cannot be checked.
-- The seen/unseen split does not isolate pretraining exposure. The models also differ in architecture, size and corpus.
+[CODE-test](https://doi.org/10.5281/zenodo.3765780) contains 827 exams from April to September 2018, one per patient. The CODE training and validation exams (Ribeiro et al., 2020, Nature Communications 11, 1760) and [CODE-15](https://doi.org/10.5281/zenodo.4916206) date from 2010–2016. Those dates rule out shared exams. Without patient identifiers, earlier exams from the same people remain possible.
 
 ## Layer selection
 
-`ecgxval.embed` without `--layers` takes the last layer, which the ECG-FM commit message (`d7b11a5`) describes as the authors' probe protocol. For each model every tap was also probed (CNN or patch embedding, then blocks 2, 4, 6, 8, 10, 12). The tap with the highest mean fold-9 validation AUROC over the 8 labels was chosen. No test data were used. Chosen taps: ECG-FM L6, HuBERT-ECG L4, ST-MEM block 8.
+By default, `ecgxval.embed` uses the last layer. The sweep also tested the CNN or patch embedding and blocks 2, 4, 6, 8 and 10. ECG-FM and HuBERT-ECG use 12 post-norm layers. ST-MEM uses 12 pre-norm blocks and applies the final normalisation only at L12.
+
+The highest eight-label mean on fold 9 selected [ECG-FM L6](results/ecgfm_layers.md), [HuBERT-ECG L4](results/hubert_layers.md) and [ST-MEM L8](results/stmem_layers.md). The CSVs store fold 9 scores in `val_auroc` on the `ptbxl_fold10` rows. Test AUROC played no part in selection. ECG-FM L8 came within 0.0002 of L6.
 
 ![8-label macro AUROC per transformer layer on PTB-XL fold 10, Shaoxing and Ningbo, one panel per model, band = 95% CI](figures/layer_sweep.png)
 
 ![Macro AUROC with 95% CI at the last layer and at the validation-chosen layer, per model and test set](figures/last_vs_chosen.png)
 
-Macro AUROC over 8 labels, last layer vs chosen layer:
+Eight-label macro AUROC with 95% intervals
 
 | model | layer | PTB-XL fold 10 | Shaoxing | Ningbo |
 |---|---|---|---|---|
@@ -42,7 +45,7 @@ Macro AUROC over 8 labels, last layer vs chosen layer:
 | ST-MEM | last (L12) | 0.974 [0.969, 0.978] | 0.965 [0.962, 0.968] | 0.957 [0.955, 0.959] |
 | ST-MEM | block 8 | 0.975 [0.971, 0.979] | 0.962 [0.959, 0.965] | 0.956 [0.954, 0.957] |
 
-Macro AUROC over the 3 labels shared by all four sets (STach, IAVB, RBBB):
+Three-label macro AUROC with 95% intervals (STach, IAVB and RBBB)
 
 | model | layer | PTB-XL fold 10 | Shaoxing | Ningbo | CODE-test |
 |---|---|---|---|---|---|
@@ -53,16 +56,13 @@ Macro AUROC over the 3 labels shared by all four sets (STach, IAVB, RBBB):
 | ST-MEM | last (L12) | 0.992 [0.988, 0.994] | 0.981 [0.978, 0.984] | 0.983 [0.982, 0.985] | 0.980 [0.973, 0.987] |
 | ST-MEM | block 8 | 0.992 [0.988, 0.994] | 0.982 [0.979, 0.985] | 0.985 [0.983, 0.986] | 0.969 [0.960, 0.977] |
 
-- ECG-FM at its last layer loses 0.079 [0.068, 0.090] macro AUROC on Shaoxing and 0.087 [0.077, 0.096] on Ningbo. At L6 the drops are 0.027 and 0.029. Of the [transformer layers tested](results/ecgfm_layers.md), the last scored lowest at both Chapman sites.
-- At the last layer, ECG-FM is below HuBERT-ECG on both Chapman sites (paired difference -0.039 on Shaoxing and -0.040 on Ningbo, CIs exclude zero). At the chosen layers ECG-FM is above HuBERT-ECG (+0.022 and +0.027). ST-MEM is first in both cases on Chapman.
-- CODE-test goes the other way for ECG-FM and ST-MEM on the 3-label macro (last column above): the last layer beats the chosen one. The gap is in STach and IAVB, rate and interval labels. Both reversals come from the zero padding of CODE-test's short records (see [padding](#code-test-padding)).
-- ECG-FM (`results/padding_check.md`): padding PTB-XL fold 10 and Shaoxing records after 7.3 s costs L6 more than L12 (difference in macro drop -0.022 [-0.026, -0.018] on Shaoxing, -0.012 [-0.018, -0.006] on PTB-XL). With first-5-s windows, which contain no padding, L6 scores 0.988 on CODE-test and L12 0.984.
-- ST-MEM (`results/stmem_codetest_reversal.md`): within the short records and within the full-length records block 8 and L12 score the same. Block 8's probe scores shift more between padded and unpadded records, which lowers its AUROC once the two groups are pooled (L12 minus block 8 +0.011 [+0.007, +0.016]). Padding a random 65% of PTB-XL fold 10 reproduces the gap (+0.012 [+0.010, +0.015]).
-- Validation AUROC is nearly flat across the middle layers. ECG-FM: L4 0.972, L6 0.973, L8 0.972 (L8 within 0.0002 of L6). HuBERT-ECG: L4 0.947, L6 0.946, L8 0.945. ST-MEM: L6 0.977, L8 0.980, L10 0.978. The CNN or patch tap is clearly worse for all three (validation 0.870, 0.937 and 0.706).
+At ECG-FM’s last layer, AUROC fell by 0.079 [0.068, 0.090] in Shaoxing and 0.087 [0.077, 0.096] in Ningbo relative to fold 10. At L6 the losses were 0.027 and 0.029. The paired differences from HuBERT-ECG changed from −0.039 and −0.040 at the last layer (both intervals excluded zero) to +0.022 and +0.027 at the selected layers.
+
+On CODE-test the last layer scored higher for ECG-FM and ST-MEM. The [five-second comparison](results/padding_check.md) and the [ST-MEM length analysis](results/stmem_codetest_reversal.md) show how padding affected STach and IAVB.
 
 ## Differences between sites and models
 
-Macro drop relative to PTB-XL fold 10 (8-label macro on the Chapman sites, 3-label macro on CODE-test):
+Change from PTB-XL fold 10, using eight labels for Chapman and three for CODE-test
 
 | model | Shaoxing | Ningbo | CODE-test |
 |---|---|---|---|
@@ -70,7 +70,7 @@ Macro drop relative to PTB-XL fold 10 (8-label macro on the Chapman sites, 3-lab
 | HuBERT-ECG L4 | -0.011 [-0.024, 0.003] | -0.018 [-0.030, -0.005] | -0.031 [-0.060, -0.006] |
 | ST-MEM block 8 | -0.013 [-0.018, -0.007] | -0.019 [-0.023, -0.015] | -0.023 [-0.032, -0.014] |
 
-Paired differences in 8-label macro AUROC (model A minus model B):
+Paired differences in eight-label macro AUROC (A minus B)
 
 | A - B | PTB-XL fold 10 | Shaoxing | Ningbo |
 |---|---|---|---|
@@ -84,9 +84,9 @@ On the 3-label macro for CODE-test, ECG-FM minus HuBERT-ECG is 0.009 [-0.008, 0.
 
 ![AUROC per label at the chosen layers on PTB-XL fold 10, Shaoxing, Ningbo and CODE-test, one panel per model](figures/per_label.png)
 
-Largest drop from PTB-XL fold 10 per model: ECG-FM PAC (-0.107 on Shaoxing, -0.096 on Ningbo), HuBERT-ECG IAVB (-0.071 on Shaoxing, -0.065 on Ningbo, -0.078 on CODE-test), ST-MEM LVH (-0.100 on Ningbo).
+PAC showed ECG-FM’s largest drop (−0.107 in Shaoxing and −0.096 in Ningbo). For HuBERT-ECG it was IAVB (−0.071, −0.065 and −0.078 in Shaoxing, Ningbo and CODE-test respectively). ST-MEM lost 0.100 on LVH in Ningbo.
 
-Single labels with large between-model spread: PAC on Shaoxing (HuBERT-ECG 0.716, ST-MEM 0.953) and SA on Ningbo (HuBERT-ECG 0.708, ST-MEM 0.966). HuBERT-ECG's PAC AUROC is 0.762 [0.669, 0.846] even on PTB-XL fold 10, so the weakness is not a transfer effect. The HuBERT-ECG probe is not above age+sex alone for PAC on Ningbo. For ECG-FM and ST-MEM the probe beats age+sex on every scored label. Age+sex alone gives macro 0.681 (PTB-XL fold 10), 0.659 (Shaoxing), 0.664 (Ningbo) and 0.637 (CODE-test, 3 labels).
+HuBERT-ECG and ST-MEM scored 0.716 and 0.953 on PAC in Shaoxing, and 0.708 and 0.966 on SA in Ningbo. HuBERT-ECG already scored 0.762 [0.669, 0.846] on PAC in fold 10. In Ningbo its PAC probe did no better than age and sex alone. ECG-FM and ST-MEM exceeded that baseline on every scored label. Baseline macro AUROC was 0.681 on fold 10, 0.659 in Shaoxing, 0.664 in Ningbo and 0.637 on CODE-test (three labels).
 
 ## Labels and signal processing
 
@@ -114,12 +114,7 @@ SR and PAC are narrower than the Challenge 2021 mapping on purpose (SR excludes 
 
 ## Limitations
 
-- The comparison covers one checkpoint per model and frozen encoders only. Fine-tuning could change the ranking.
-- CODE-test scores only 3 labels (STach 37, IAVB 28, RBBB 34 positives), and CIs are wide. AF (13) and SB (15) fall below the 20-positive cut.
-- Layers were chosen on PTB-XL fold-9 validation only. A layer picked on PTB-XL may not be best for other sites.
-- Age+sex is the only baseline. There is no supervised end-to-end model for comparison.
-- AUROC measures discrimination. Calibration was not assessed.
-- Pretraining exposure differs by model (see [pretraining overlap](#pretraining-overlap)), so the PTB-XL fold-10 numbers for ECG-FM and HuBERT-ECG may be optimistic.
+The study measures discrimination for one frozen checkpoint per model. It does not assess calibration, fine-tuning or supervised end-to-end training. Age and sex form the only baseline. Models differ in size, architecture and pretraining data, so the comparison cannot isolate the effect of prior exposure. PTB-XL results may favour encoders pretrained there, and a layer chosen on fold 9 may perform worse elsewhere. CODE-test has only 37 STach, 28 IAVB and 34 RBBB positives.
 
 ## Redraw the figures
 
@@ -175,6 +170,8 @@ The comparison needs bootstrap results for each default model and each layer. Ru
   python -m ecgxval.probe --compare-chosen
 )
 ```
+
+The archived layer tables predate the addition of CODE-test. The ECG-FM table also includes last-layer controls for the other two encoders. A fresh sweep reports each model separately and includes CODE-test.
 
 The last command writes [compare.csv](results/compare.csv) and [compare.md](results/compare.md). Each probe also writes a Markdown report, including reports for layers omitted from this repository.
 

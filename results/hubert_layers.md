@@ -1,6 +1,8 @@
-# Model comparison: PTB-XL -> Chapman linear probes
+# HuBERT-ECG layer comparison
 
-Models: hubert-cnn, hubert-L2, hubert-L4, hubert-L6, hubert-L8, hubert-L10, hubert-L12. Per-model detail in `<model>_ptbxl_to_chapman.csv`. AUROC with 95% percentile bootstrap CI (1000 resamples; patients for PTB-XL fold 10, records for Chapman). Macro = mean over the 8 labels scored in all three test sets (AF_AFL, SR, SB, STach, IAVB, RBBB, PVC, PAC). Paired differences use identical resample indices for every model (same seed, same rows), so the CI is on the difference of macro AUROCs computed on the same resamples.
+L4 had the highest mean AUROC on PTB-XL fold 9. Scores by layer were cnn 0.937, L2 0.941, L4 0.947, L6 0.946, L8 0.945, L10 0.938, L12 0.931.
+
+This run covers the eight shared labels in PTB-XL and both Chapman sites. The 95% intervals use 1,000 paired bootstrap draws. [Data](hubert_layers.csv) · [Methods](../FINDINGS.md#probe-training-and-test-sets) · [Pretraining](../FINDINGS.md#pretraining-overlap)
 
 ## AUROC per label
 
@@ -16,7 +18,7 @@ Models: hubert-cnn, hubert-L2, hubert-L4, hubert-L6, hubert-L8, hubert-L10, hube
 | LVH | 0.872 [0.848, 0.895] | 0.870 [0.846, 0.895] | 0.873 [0.849, 0.896] | 0.878 [0.855, 0.900] | 0.880 [0.857, 0.902] | 0.876 [0.853, 0.897] | 0.867 [0.843, 0.889] | n/a | n/a | n/a | n/a | n/a | n/a | n/a | 0.921 [0.910, 0.931] | 0.925 [0.916, 0.934] | 0.930 [0.921, 0.939] | 0.926 [0.917, 0.935] | 0.916 [0.906, 0.926] | 0.918 [0.908, 0.927] | 0.911 [0.902, 0.922] |
 | PVC | 0.990 [0.987, 0.993] | 0.990 [0.985, 0.994] | 0.992 [0.988, 0.995] | 0.991 [0.987, 0.994] | 0.991 [0.988, 0.995] | 0.990 [0.986, 0.993] | 0.989 [0.985, 0.993] | 0.964 [0.948, 0.976] | 0.970 [0.957, 0.981] | 0.976 [0.964, 0.985] | 0.977 [0.966, 0.985] | 0.976 [0.965, 0.985] | 0.969 [0.955, 0.980] | 0.967 [0.951, 0.979] | 0.962 [0.956, 0.968] | 0.965 [0.960, 0.970] | 0.973 [0.968, 0.978] | 0.971 [0.965, 0.975] | 0.971 [0.965, 0.975] | 0.966 [0.960, 0.972] | 0.963 [0.956, 0.970] |
 | PAC | 0.648 [0.564, 0.731] | 0.732 [0.639, 0.821] | 0.762 [0.669, 0.846] | 0.806 [0.722, 0.883] | 0.785 [0.691, 0.864] | 0.783 [0.697, 0.854] | 0.732 [0.646, 0.803] | 0.689 [0.656, 0.720] | 0.709 [0.679, 0.740] | 0.716 [0.684, 0.748] | 0.699 [0.667, 0.735] | 0.709 [0.678, 0.742] | 0.701 [0.669, 0.733] | 0.687 [0.655, 0.718] | 0.713 [0.698, 0.728] | 0.717 [0.701, 0.732] | 0.723 [0.707, 0.739] | 0.712 [0.695, 0.728] | 0.720 [0.704, 0.735] | 0.706 [0.690, 0.723] | 0.701 [0.686, 0.716] |
-| **macro** | 0.915 [0.903, 0.927] | 0.927 [0.915, 0.940] | 0.934 [0.921, 0.946] | 0.937 [0.925, 0.949] | 0.931 [0.918, 0.942] | 0.927 [0.914, 0.938] | 0.917 [0.904, 0.929] | 0.918 [0.912, 0.923] | 0.921 [0.916, 0.927] | 0.923 [0.918, 0.929] | 0.920 [0.915, 0.926] | 0.920 [0.915, 0.926] | 0.913 [0.908, 0.919] | 0.907 [0.902, 0.913] | 0.912 [0.909, 0.915] | 0.912 [0.909, 0.914] | 0.916 [0.913, 0.919] | 0.914 [0.911, 0.916] | 0.913 [0.910, 0.915] | 0.906 [0.904, 0.909] | 0.902 [0.899, 0.904] |
+| macro | 0.915 [0.903, 0.927] | 0.927 [0.915, 0.940] | 0.934 [0.921, 0.946] | 0.937 [0.925, 0.949] | 0.931 [0.918, 0.942] | 0.927 [0.914, 0.938] | 0.917 [0.904, 0.929] | 0.918 [0.912, 0.923] | 0.921 [0.916, 0.927] | 0.923 [0.918, 0.929] | 0.920 [0.915, 0.926] | 0.920 [0.915, 0.926] | 0.913 [0.908, 0.919] | 0.907 [0.902, 0.913] | 0.912 [0.909, 0.915] | 0.912 [0.909, 0.914] | 0.916 [0.913, 0.919] | 0.914 [0.911, 0.916] | 0.913 [0.910, 0.915] | 0.906 [0.904, 0.909] | 0.902 [0.899, 0.904] |
 
 ## Macro drop (external minus PTB-XL fold 10)
 
@@ -56,25 +58,4 @@ Models: hubert-cnn, hubert-L2, hubert-L4, hubert-L6, hubert-L8, hubert-L10, hube
 | hubert-L8 - hubert-L12 | 0.014 [0.005, 0.022] | 0.013 [0.009, 0.017] | 0.011 [0.009, 0.013] |
 | hubert-L10 - hubert-L12 | 0.009 [0.003, 0.016] | 0.006 [0.003, 0.009] | 0.005 [0.003, 0.007] |
 
-## Pretraining overlap (seen in unlabelled pretraining)
-
-| model | PTB-XL | Chapman | Ningbo | CODE/CODE-15 | MIMIC-IV-ECG |
-|---|---|---|---|---|---|
-| hubert-cnn | seen | seen | seen | seen | seen |
-| hubert-L2 | seen | seen | seen | seen | seen |
-| hubert-L4 | seen | seen | seen | seen | seen |
-| hubert-L6 | seen | seen | seen | seen | seen |
-| hubert-L8 | seen | seen | seen | seen | seen |
-| hubert-L10 | seen | seen | seen | seen | seen |
-| hubert-L12 | seen | seen | seen | seen | seen |
-
-not listed = not among the datasets recorded for that model here, not a claim of absence. HuBERT-ECG also saw CPSC, PTB, Georgia, Hefei, SPH. ST-MEM is the only model that did not see PTB-XL, so its PTB-XL fold-10 number is the only in-distribution figure not on pretraining data.
-
-Macro AUROC (8 labels) on ptbxl_fold10: hubert-cnn 0.915, hubert-L2 0.927, hubert-L4 0.934, hubert-L6 0.937, hubert-L8 0.931, hubert-L10 0.927, hubert-L12 0.917.
-On chapman_shaoxing: hubert-cnn 0.918, hubert-L2 0.921, hubert-L4 0.923, hubert-L6 0.920, hubert-L8 0.920, hubert-L10 0.913, hubert-L12 0.907; macro drop hubert-cnn +0.003, hubert-L2 -0.006, hubert-L4 -0.011, hubert-L6 -0.017, hubert-L8 -0.011, hubert-L10 -0.013, hubert-L12 -0.010.
-On chapman_ningbo: hubert-cnn 0.912, hubert-L2 0.912, hubert-L4 0.916, hubert-L6 0.914, hubert-L8 0.913, hubert-L10 0.906, hubert-L12 0.902; macro drop hubert-cnn -0.003, hubert-L2 -0.016, hubert-L4 -0.018, hubert-L6 -0.023, hubert-L8 -0.018, hubert-L10 -0.020, hubert-L12 -0.016.
-Paired macro differences whose CI excludes zero: hubert-cnn - hubert-L2 on ptbxl_fold10 (-0.012 [-0.021, -0.003]); hubert-cnn - hubert-L4 on ptbxl_fold10 (-0.019 [-0.027, -0.008]); hubert-cnn - hubert-L6 on ptbxl_fold10 (-0.022 [-0.031, -0.012]); hubert-cnn - hubert-L8 on ptbxl_fold10 (-0.016 [-0.024, -0.005]); hubert-cnn - hubert-L10 on ptbxl_fold10 (-0.011 [-0.020, -0.001]); hubert-L2 - hubert-L4 on ptbxl_fold10 (-0.007 [-0.011, -0.002]); hubert-L2 - hubert-L6 on ptbxl_fold10 (-0.010 [-0.017, -0.002]); hubert-L2 - hubert-L12 on ptbxl_fold10 (+0.010 [+0.002, +0.019]); hubert-L4 - hubert-L10 on ptbxl_fold10 (+0.008 [+0.002, +0.013]); hubert-L4 - hubert-L12 on ptbxl_fold10 (+0.017 [+0.007, +0.026]); hubert-L6 - hubert-L8 on ptbxl_fold10 (+0.006 [+0.000, +0.012]); hubert-L6 - hubert-L10 on ptbxl_fold10 (+0.011 [+0.003, +0.017]); hubert-L6 - hubert-L12 on ptbxl_fold10 (+0.020 [+0.008, +0.030]); hubert-L8 - hubert-L10 on ptbxl_fold10 (+0.005 [+0.000, +0.009]); hubert-L8 - hubert-L12 on ptbxl_fold10 (+0.014 [+0.005, +0.022]); hubert-L10 - hubert-L12 on ptbxl_fold10 (+0.009 [+0.003, +0.016]); hubert-cnn - hubert-L4 on chapman_shaoxing (-0.005 [-0.009, -0.001]); hubert-cnn - hubert-L10 on chapman_shaoxing (+0.005 [+0.000, +0.009]); hubert-cnn - hubert-L12 on chapman_shaoxing (+0.011 [+0.006, +0.015]); hubert-L2 - hubert-L10 on chapman_shaoxing (+0.008 [+0.004, +0.012]); hubert-L2 - hubert-L12 on chapman_shaoxing (+0.014 [+0.010, +0.019]); hubert-L4 - hubert-L10 on chapman_shaoxing (+0.010 [+0.006, +0.013]); hubert-L4 - hubert-L12 on chapman_shaoxing (+0.016 [+0.011, +0.020]); hubert-L6 - hubert-L10 on chapman_shaoxing (+0.007 [+0.003, +0.011]); hubert-L6 - hubert-L12 on chapman_shaoxing (+0.013 [+0.007, +0.018]); hubert-L8 - hubert-L10 on chapman_shaoxing (+0.007 [+0.005, +0.010]); hubert-L8 - hubert-L12 on chapman_shaoxing (+0.013 [+0.009, +0.017]); hubert-L10 - hubert-L12 on chapman_shaoxing (+0.006 [+0.003, +0.009]); hubert-cnn - hubert-L4 on chapman_ningbo (-0.004 [-0.006, -0.002]); hubert-cnn - hubert-L10 on chapman_ningbo (+0.005 [+0.003, +0.008]); hubert-cnn - hubert-L12 on chapman_ningbo (+0.010 [+0.008, +0.013]); hubert-L2 - hubert-L4 on chapman_ningbo (-0.004 [-0.006, -0.003]); hubert-L2 - hubert-L6 on chapman_ningbo (-0.002 [-0.004, -0.000]); hubert-L2 - hubert-L10 on chapman_ningbo (+0.005 [+0.003, +0.007]); hubert-L2 - hubert-L12 on chapman_ningbo (+0.010 [+0.007, +0.013]); hubert-L4 - hubert-L6 on chapman_ningbo (+0.002 [+0.000, +0.004]); hubert-L4 - hubert-L8 on chapman_ningbo (+0.003 [+0.002, +0.005]); hubert-L4 - hubert-L10 on chapman_ningbo (+0.010 [+0.008, +0.012]); hubert-L4 - hubert-L12 on chapman_ningbo (+0.014 [+0.012, +0.017]); hubert-L6 - hubert-L10 on chapman_ningbo (+0.007 [+0.005, +0.010]); hubert-L6 - hubert-L12 on chapman_ningbo (+0.012 [+0.009, +0.015]); hubert-L8 - hubert-L10 on chapman_ningbo (+0.006 [+0.005, +0.008]); hubert-L8 - hubert-L12 on chapman_ningbo (+0.011 [+0.009, +0.013]); hubert-L10 - hubert-L12 on chapman_ningbo (+0.005 [+0.003, +0.007]).
-Largest between-model spread in single-label AUROC: PAC on ptbxl_fold10 (0.158), IAVB on chapman_ningbo (0.112), SA on ptbxl_fold10 (0.105).
-The seen/unseen split does not isolate pretraining exposure: models also differ in architecture, size and pretraining corpus, and each probe is trained on PTB-XL.
-
-Layer chosen without test data: mean fold-9 validation AUROC over the 8 shared labels is cnn 0.937, L2 0.941, L4 0.947, L6 0.946, L8 0.945, L10 0.938, L12 0.931, so validation picks L4. Its test numbers: 0.923 Shaoxing, 0.916 Ningbo; drop -0.011 / -0.018. Last layer (L12): 0.907 Shaoxing, 0.902 Ningbo.
+The largest AUROC ranges were PAC on ptbxl_fold10 (0.158), IAVB on chapman_ningbo (0.112), SA on ptbxl_fold10 (0.105).
