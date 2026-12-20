@@ -1,25 +1,27 @@
-"""why does ST-MEM L12 beat the validation-chosen L8 on CODE-test (3-label macro 0.980 vs 0.969)?
-probes as probe.main (train ptb-xl folds 1-8, C by fold 9, refit 1-9); bootstrap = probe.resamples with the CODE-test seed [0, 3],
-so replicate b is the same resample as in results/stmem*_boots.npz. writes results/stmem_codetest_reversal.csv.
-run: .venv/bin/python -m ecgxval.stmem_reversal"""
+"""Compare ST-MEM layers 8 and 12 on short and full-length CODE-test recordings.
+
+Use the same PTB-XL splits and CODE-test bootstrap seed [0, 3] as probe.main
+to match the replicates in results/stmem*_boots.npz.
+Run python -m ecgxval.stmem_reversal to write results/stmem_codetest_reversal.csv.
+"""
 import os
 import numpy as np, pandas as pd
 from .data import build_index
 from .padcheck import M3, padded, test_sets
 from .probe import CS, N_BOOT, RESULTS, _excl, auroc, emb, fit_probe, resamples
 
-CODE_SEED = [0, 3]  # codetest is the 4th test set in probe.main
-ln = lambda X: (X - X.mean(1, keepdims=True)) / X.std(1, keepdims=True)  # per-sample norm over features, no affine (scaler absorbs it)
+CODE_SEED = [0, 3]  # CODE-test occupies index 3 in probe.main
+ln = lambda X: (X - X.mean(1, keepdims=True)) / X.std(1, keepdims=True)  # scaler absorbs affine terms after normalisation
 
 
 def scores(Xp, Xc, Yp, tr, va, cs=CS):
-    """per label: (codetest decision scores, chosen C)"""
+    """Return CODE-test decision scores and selected C for each label."""
     fits = [fit_probe(Xp, Yp[:, j], tr, va, cs) for j in range(Yp.shape[1])]
     return np.column_stack([m.decision_function(Xc) for m, _, _ in fits]), [c for _, c, _ in fits]
 
 
 def boot(Y, S, n_boot=N_BOOT, rows=None):
-    """(n_boot, L) aurocs; rows restricts to a subset after resampling the full set (keeps pairing with the full-set replicates)"""
+    """Return (n_boot, L) AUROCs. Apply rows after resampling to preserve pairing with full-set draws."""
     out = []
     for idx in resamples(len(Y), None, n_boot, CODE_SEED):
         if rows is not None: idx = idx[rows[idx]]
@@ -28,7 +30,7 @@ def boot(Y, S, n_boot=N_BOOT, rows=None):
 
 
 def diff_rows(check, Y, Sa, Sb, a, b, rows=None):
-    """point estimate and 95% CI of (a minus b) per label and 3-label macro, paired resamples"""
+    """Return paired differences (a minus b) and 95% intervals per label and for the three-label mean."""
     r = np.ones(len(Y), bool) if rows is None else rows
     pa = np.array([auroc(Y[r, j], Sa[r, j]) for j in range(3)])
     pb = np.array([auroc(Y[r, j], Sb[r, j]) for j in range(3)])
@@ -42,8 +44,12 @@ def diff_rows(check, Y, Sa, Sb, a, b, rows=None):
 
 
 def mixed_padding(draws=50, frac=538 / 823):
-    """controlled test: in ptb-xl fold 10 and shaoxing, a random frac of records gets its -pad7 embedding (zeroed after 7.336 s, as a
-    2934-sample code-test record), the rest stays original; probes trained on unmodified ptb-xl. also all-original and all-padded."""
+    """Assign each PTB-XL fold 10 and Shaoxing record its -pad7 embedding with probability frac.
+
+    Padding starts at 7.336 s to match a 2934-sample CODE-test recording.
+    Probes train on unmodified PTB-XL. Compare mixed lengths with the two
+    controls, all original and all padded.
+    """
     pt, tr, va, sets = test_sets()
     out = []
     for t in ["L8", "L12"]:
@@ -55,13 +61,13 @@ def mixed_padding(draws=50, frac=538 / 823):
             So, Sp = (np.column_stack([m.decision_function(X) for m in fits])
                       for X in (emb(f"stmem-{t}", d)[ix], padded(f"stmem-{t}", df, d, ix)))
             sc = lambda S: np.array([auroc(Y[:, j], S[:, j]) for j in range(3)])
-            r = np.random.default_rng(0)  # same draws for both taps
+            r = np.random.default_rng(0)  # identical assignments across layers
             mix = np.array([sc(np.where((r.random(len(ix)) < frac)[:, None], Sp, So)) for _ in range(draws)])
             for lab, j in [*((l, [i]) for i, l in enumerate(M3)), ("MACRO3", [0, 1, 2])]:
                 out.append(dict(check="mixed_padding", test=name, label=lab, a=t, n=len(ix), n_pos=int(Y[:, j].sum()),
                                 original=sc(So)[j].mean(), padded=sc(Sp)[j].mean(), mixed=mix[:, j].mean(1).mean(),
                                 mixed_lo=np.percentile(mix[:, j].mean(1), 2.5), mixed_hi=np.percentile(mix[:, j].mean(1), 97.5), _mix=mix[:, j].mean(1)))
-    # paired L12 - L8 over the same draws
+    # paired L12 minus L8 across assignments
     for name in sets:
         for lab in M3 + ["MACRO3"]:
             g = {q["a"]: q for q in out if q.get("test") == name and q["label"] == lab}
@@ -73,8 +79,10 @@ def mixed_padding(draws=50, frac=538 / 823):
 
 
 def input_check(n=200):
-    """preprocessed st-mem window of real 2934-sample code-test records vs ptb-xl fold 10 zeroed after 7.336 s as in padcheck:
-    signal end inside the 9 s window, size of the near-zero tail after filtering and the global z-score"""
+    """Measure the filtered tail in the standardised nine-second ST-MEM crop.
+
+    Compare 2934-sample CODE-test recordings with PTB-XL fold 10 padded after 7.336 s.
+    """
     from .data import load_signal
     from .embed import preprocess_stmem
     co, pt = build_index("codetest"), build_index("ptbxl")
@@ -84,7 +92,7 @@ def input_check(n=200):
         for i in ix:
             raw = load_signal(df.record[i], fs_out=250)
             if cut: raw[:, round(7.336 * 250):] = 0
-            end = np.flatnonzero(raw.any(0))[-1] + 1 - 125  # last nonzero input sample, in window coordinates
+            end = np.flatnonzero(raw.any(0))[-1] + 1 - 125  # exclusive signal end relative to crop start
             z, _ = preprocess_stmem(raw)
             out.append(dict(check="input", test=name, signal_s=end / 250, zeros_s=(2250 - end) / 250, tail_absmax=np.abs(z[:, end:]).max(),
                             tail_sd=z[:, end:].std(), signal_sd=z[:, :end].std()))
@@ -101,30 +109,29 @@ def main():
     S, C = {}, {}
     for t, (Xp, Xc) in E.items():
         S[t], C[t] = scores(Xp, Xc, Yp, tr, va)
-    for t, f in (("L12", "stmem"), ("L8", "stmem-L8")):  # same probes and resamples as the existing results
+    for t, f in (("L12", "stmem"), ("L8", "stmem-L8")):
         ref = np.load(os.path.join(RESULTS, f"{f}_ptbxl_to_chapman_boots.npz"))["codetest"][:, [3, 5, 6]]
         assert np.allclose(boot(Y, S[t]), ref), t
     rows = []
-    # 1. noise: paired bootstrap L12 - L8, and every tap vs L8
+    # paired comparisons against block 8
     rows += diff_rows("bootstrap", Y, S["L12"], S["L8"], "L12", "L8")
     for t in ["L2", "L4", "L6", "L10"]:
         rows += diff_rows("layer_profile", Y, S[t], S["L8"], t, "L8")
-    # 2. record length
     short = (co.n_samples < 4000).values
     rows += diff_rows("short_7.3s", Y, S["L12"], S["L8"], "L12", "L8", short)
     rows += diff_rows("full_10s", Y, S["L12"], S["L8"], "L12", "L8", ~short)
-    # 3. probe C: chosen C, and L8 / L12 codetest auroc at every fixed C
+    # hold C fixed across layers to isolate regularisation effects
     for t in ["L8", "L12"]:
         for c in CS:
             s, _ = scores(*E[t], Yp, tr, va, cs=[c])
             rows += [dict(check="fixed_C", label=l, a=t, C=c, auroc_a=auroc(Y[:, j], s[:, j])) for j, l in enumerate(M3)]
         rows += [dict(check="chosen_C", label=l, a=t, C=C[t][j]) for j, l in enumerate(M3)]
-    # 4. per-sample norm on L8 (L12 tap has the final LayerNorm, L8 does not)
+    # only L12 receives final LayerNorm during encoding
     S["L8ln"], _ = scores(ln(E["L8"][0]), ln(E["L8"][1]), Yp, tr, va)
     rows += diff_rows("L8_layernorm", Y, S["L8ln"], S["L8"], "L8ln", "L8")
     rows += diff_rows("L8_layernorm", Y, S["L12"], S["L8ln"], "L12", "L8ln")
-    # 5. score offset between short and long records: shift of negatives' (and positives') mean score, in negative-score sds;
-    # stratified auroc = only positive-negative pairs from the same length group
+    # short minus long mean scores in units of negative score SD
+    # stratified AUROC counts only pairs within each length group
     for t in ["L8", "L12"]:
         for j, l in enumerate(M3):
             s, y = S[t][:, j], Y[:, j]

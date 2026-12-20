@@ -1,14 +1,18 @@
-"""padding check. A: probes trained on the standard training embeddings score original vs zero-padded (after 7.336 s) test embeddings
-of ptb-xl fold 10 and chapman shaoxing (made with embed --pad-after 7.336 --subset). B: summary of the first-5-s-window runs (embed
---first-window-only, then probe on the -w5 model names). writes results/padding_check.csv and the tables of padding_check.md.
-run: .venv/bin/python -m ecgxval.padcheck"""
+"""Compare padding and window length in results/padding_check.csv and padding_check.md.
+
+Part A uses probes fitted on unmodified data. Prepare PTB-XL fold 10 and
+Shaoxing with embed --pad-after 7.336 --subset. For part B, use embed
+--first-window-only and fit probes on the -w5 embeddings.
+
+Run python -m ecgxval.padcheck from the repository root.
+"""
 import os
 import numpy as np, pandas as pd
 from .data import build_index, test_rows
 from .probe import RESULTS, _excl, auroc, emb, fit_probe, resamples
 
-TAPS = {"ecgfm": (12, 6), "hubert": (12, 4), "stmem": (12, 8)}  # last layer, validation-chosen
-LABELS = ["AF_AFL", "SR", "SB", "STach", "IAVB", "RBBB", "PVC", "PAC"]  # the 8 shared labels
+TAPS = {"ecgfm": (12, 6), "hubert": (12, 4), "stmem": (12, 8)}  # last layer followed by layer selected on fold 9
+LABELS = ["AF_AFL", "SR", "SB", "STach", "IAVB", "RBBB", "PVC", "PAC"]
 M3 = ["STach", "IAVB", "RBBB"]
 
 
@@ -17,7 +21,8 @@ def score(S, Y, idx):
 
 
 def test_sets():
-    """-> ptb-xl index, train / validation masks, {test set: (index, keep mask, dataset, bootstrap groups)}; exclusions as probe.main"""
+    """Return the PTB-XL index, train and validation masks, and a mapping of test sets
+    to (index, keep mask, dataset, bootstrap groups)."""
     pt, ch = build_index("ptbxl"), build_index("chapman")
     kp, _ = _excl(pt)
     kc, _ = _excl(ch, ch.sha256.duplicated().values)
@@ -27,7 +32,7 @@ def test_sets():
 
 
 def padded(name, df, d, ix):
-    """-pad7 embeddings for rows ix of the full index (the padded file holds only test_rows)"""
+    """Map full-index rows ix to the -pad7 file, which contains only test_rows."""
     pos = {r: k for k, r in enumerate(np.flatnonzero(test_rows(df)))}
     return emb(name + "-pad7", d)[[pos[r] for r in ix]]
 
@@ -56,7 +61,7 @@ def part_a():
                     rows.append(dict(part="A", model=model, tap=tap, chosen=tap != 12, test_set=t, label=lab, n=len(ix), original=o, padded=p,
                                      delta=p - o, lo=np.percentile(dl, 2.5), hi=np.percentile(dl, 97.5), _boot=dl))
     df = pd.DataFrame(rows)
-    out = []  # chosen-tap delta minus last-layer delta, paired (same resamples: fixed seed and rows)
+    out = []  # paired change at selected layer minus change at last layer
     for (m, t, lab), g in df.groupby(["model", "test_set", "label"], sort=False):
         c, l = g[g.chosen].iloc[0], g[~g.chosen].iloc[0]
         dd = c._boot - l._boot
@@ -71,10 +76,10 @@ def part_b():
         if model == "stmem": continue
         for tap in (last, ch):
             for sfx in ("", "-w5"):
-                nm = model if tap == last and not sfx else f"{model}-L{tap}{sfx}"  # last-layer result with CODE-test is the unsuffixed one (L12 == it)
+                nm = model if tap == last and not sfx else f"{model}-L{tap}{sfx}"  # unsuffixed files contain L12 results for CODE-test
                 d = pd.read_csv(os.path.join(RESULTS, f"{nm}_ptbxl_to_chapman.csv"))
                 cells = [("MACRO:all4", "codetest", "MACRO3")] + [("MACRO:all", t, "MACRO8") for t in ("ptbxl_fold10", "chapman_shaoxing", "chapman_ningbo")]
-                for key, t, lab in cells + [(l, "codetest", l) for l in M3]:  # macros, then code-test labels
+                for key, t, lab in cells + [(l, "codetest", l) for l in M3]:
                     r = d[(d.label == key) & (d.test_set == t)].iloc[0]
                     rows.append(dict(part="B", model=model, tap=tap, chosen=tap != last, variant="w5" if sfx else "10s", test_set=t,
                                      label=lab, n=r.n, auroc=r.auroc, lo=r.auroc_lo, hi=r.auroc_hi))
@@ -115,5 +120,5 @@ if __name__ == "__main__":
     except FileNotFoundError as e: print("part B skipped:", e); b = pd.DataFrame(columns=["model", "tap", "variant", "test_set", "label", "auroc", "lo", "hi"])
     pd.concat([a, b], ignore_index=True).to_csv(os.path.join(RESULTS, "padding_check.csv"), index=False)
     path = os.path.join(RESULTS, "padding_check.md")
-    verdict = "".join(open(path).read().partition("\n## Verdict")[1:]) if os.path.exists(path) else ""  # hand-written section, kept on rerun
+    verdict = "".join(open(path).read().partition("\n## Verdict")[1:]) if os.path.exists(path) else ""  # preserve manual interpretation on rerun
     open(path, "w").write("# Padding check\n\n" + md_tables(a, b) + verdict)

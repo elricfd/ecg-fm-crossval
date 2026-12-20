@@ -1,6 +1,8 @@
-"""checks LABELS' ptb-xl side against challenge 2021 snomed headers for the same records.
-needs data/raw/challenge-partial/ptb-xl (any subset of the challenge ptb-xl headers) and ptb-xl from data/download.sh.
-run: .venv/bin/python tests/test_labels.py"""
+"""Compare PTB-XL SCP labels with Challenge 2021 SNOMED headers.
+
+Run data/download.sh for PTB-XL. Supply headers matching more than 500
+records under data/raw/challenge-partial/ptb-xl/*/*.hea separately.
+"""
 import glob, os, sys
 import pandas as pd
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -12,14 +14,14 @@ heas = sorted(glob.glob(os.path.join(RAW, "challenge-partial", "ptb-xl", "*", "*
 ids, dx = [], []
 for h in heas:
     eid = int(h[-9:-4])
-    if eid in db.index:  # challenge used ptb-xl 1.0.1, a few ids were dropped later
+    if eid in db.index:  # Challenge used PTB-XL 1.0.1, later releases dropped some IDs
         ids.append(eid)
         dx.append([c.strip() for l in open(h) if l.startswith("# Dx") for c in l.split(":", 1)[1].split(",")])
-# challenge labels ptb-xl pvc as 164884008 (ventricular ectopics), chapman uses 17338001
+# Challenge PVC code 164884008 corresponds to Chapman 17338001
 dx = [c + ["17338001"] if "164884008" in c else c for c in dx]
-# challenge svpb (63593006) counted as pac here only to report the svarr deviation
+# count SVPB as PAC only to measure disagreement from SVARR
 dx = [c + ["284470004"] if "63593006" in c else c for c in dx]
-DEVIATIONS = {"SR", "PAC"}  # see ecgxval/labels.py docstring
+DEVIATIONS = {"SR", "PAC"}
 a, b = ptbxl_targets(db.loc[ids, "scp_codes"]), snomed_targets(dx)
 assert len(ids) > 500, len(ids)
 for i, n in enumerate(NAMES):

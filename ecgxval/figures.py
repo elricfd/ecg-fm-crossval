@@ -1,5 +1,4 @@
-"""figures from the committed result csvs (no data or weights needed) -> figures/*.png
-run: .venv/bin/python -m ecgxval.figures"""
+"""Redraw figures/*.png from the committed CSVs without fetching recordings or weights."""
 import os
 import matplotlib
 matplotlib.use("Agg")
@@ -22,13 +21,13 @@ key = lambda mfc, text: Line2D([], [], ls="", marker="o", ms=7, mfc=mfc, mec=INK
 
 
 def macro(name, k="MACRO:all"):
-    """macro rows of one probe run, indexed by test set"""
+    """Index one run’s macro estimates by test set."""
     d = pd.read_csv(os.path.join(RESULTS, f"{name}_ptbxl_to_chapman.csv"))
     return d[d.label == k].set_index("test_set")[["auroc", "auroc_lo", "auroc_hi"]]
 
 
 def layer_sweep():
-    """8-label macro auroc per transformer layer; band = 95% ci. cnn / patch tap left out (far lower for all three)"""
+    """Plot eight-label macro AUROC and 95% intervals for transformer blocks only."""
     style = {"ptbxl_fold10": dict(color=DIM, mfc=DIM, mec=BG), "chapman_shaoxing": dict(color=INK, mfc=INK, mec=BG),
              "chapman_ningbo": dict(color=INK, mfc=BG, mec=INK)}
     fig, axes = plt.subplots(1, 3, figsize=(9, 3), sharey=True)
@@ -41,7 +40,7 @@ def layer_sweep():
             ax.plot(x, d.auroc, lw=2, marker="o", ms=6.5, mew=1.5, label=SETS[s], **st)
         best = layer(chosen(m)[0])
         ax.axvline(best, color=DIM, lw=1.5, ls=(0, (6, 4)), zorder=0)
-        side = -1 if best > 6 else 1  # label on the side with room
+        side = -1 if best > 6 else 1
         ax.text(best + 0.25 * side, 0.853, f"chosen on\nvalidation: L{best}", color=DIM, va="bottom", ha="left" if side > 0 else "right")
         ax.set(title=title, xticks=x, xlabel="transformer layer", ylim=(0.85, 0.985))
         ax.grid(axis="y")
@@ -51,7 +50,7 @@ def layer_sweep():
 
 
 def paired_dots(ax, rows, title):
-    """rows [(label, a, b)], a and b = (auroc, lo, hi): a hollow above, b filled below, whisker = 95% ci"""
+    """Plot (label, a, b) rows with a hollow and b filled. Each point supplies (AUROC, low, high)."""
     for y, (_, a, b) in enumerate(rows):
         for (v, lo, hi), mfc, dy in ((a, BG, -0.16), (b, INK, 0.16)):
             ax.plot([lo, hi], [y + dy] * 2, color=DIM, lw=1.2, solid_capstyle="butt")
@@ -62,7 +61,7 @@ def paired_dots(ax, rows, title):
 
 
 def last_vs_chosen():
-    """macro auroc at the last layer and at the validation-chosen layer, per test set (code-test: the 3 labels it can score)"""
+    """Compare the last and validation-selected layers using three labels on CODE-test and eight elsewhere."""
     best = {m: chosen(m)[0] for m in MODELS}
     fig, axes = plt.subplots(1, 4, figsize=(9, 2.3), sharex=True, sharey=True)
     for ax, (s, title) in zip(axes, SETS.items()):
@@ -70,7 +69,7 @@ def last_vs_chosen():
         rows = [(f"{MODELS[m]} (L{layer(best[m])})", macro(m, k).loc[s], macro(best[m], k).loc[s]) for m in MODELS]
         paired_dots(ax, rows, title + (", 3 labels" if s == "codetest" else ", 8 labels"))
         ax.set(xlim=(0.84, 1.0), xticks=[0.85, 0.9, 0.95, 1.0], xlabel="macro AUROC")
-        if s.startswith("chapman"):  # value labels on the pair the finding is about
+        if s.startswith("chapman"):
             for v, dy in ((rows[0][1].auroc, -0.16), (rows[0][2].auroc, 0.16)):
                 ax.text(v + 0.009, dy, f"{v:.3f}", va="center", fontsize=8)
     fig.legend(handles=[key(BG, "last layer (L12)"), key(INK, "validation-chosen layer (in brackets)")], loc="upper center", ncol=2, bbox_to_anchor=(0.5, 1.12))
@@ -78,7 +77,7 @@ def last_vs_chosen():
 
 
 def codetest_padding():
-    """code-test 3-label macro: whole 10 s record (zero-padded when short) against the first 5 s window, from padding_check.csv part B"""
+    """Compare padded ten-second records with the first five seconds using part B of padding_check.csv."""
     d = pd.read_csv(os.path.join(RESULTS, "padding_check.csv"))
     d = d[(d.part == "B") & (d.test_set == "codetest") & (d.label == "MACRO3")].set_index(["model", "tap", "variant"])[["auroc", "lo", "hi"]]
     rows = [(f"{MODELS[m]} L{t}", d.loc[m, t, "10s"], d.loc[m, t, "w5"]) for m, t in dict.fromkeys(i[:2] for i in d.index)]
@@ -90,7 +89,7 @@ def codetest_padding():
 
 
 def per_label():
-    """auroc per label at the chosen layers on every test set that scores it; line = range across sets"""
+    """Show the range of AUROC across eligible test sets for each label at the selected layer."""
     fill, ring = dict(ls="", ms=8.5, mec=BG, mew=1), dict(ls="", ms=6.5, mfc=BG, mec=INK, mew=1.5)
     marks = {"ptbxl_fold10": dict(fill, marker="o", mfc=DIM), "chapman_shaoxing": dict(fill, marker="o", mfc=INK),
              "chapman_ningbo": dict(ring, marker="o"), "codetest": dict(ring, marker="D")}

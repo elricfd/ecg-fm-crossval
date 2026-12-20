@@ -1,18 +1,9 @@
-"""frozen embeddings, one npy per model and dataset: data/emb/{model}_{dataset}.npy, row order = build_index(dataset).
+"""Save 768 features per ECG to data/emb/{model}_{dataset}.npy in build_index order.
 
-ecgfm   (default) 768-d: mean over time frames, then over the two 5 s halves of the 10 s record.
-hubert  HuBERT-ECG base, 768-d: mean of last_hidden_state over time (as their classification head pools),
-        then over the two non-overlapping 5 s halves (0-5 s, 5-10 s). Their evaluate.py TTA also uses two 5 s crops of 10 s.
-        preprocessing per hubert_ecg/utils.py ecg_preprocessing + dataset.py (github.com/Edoar-do/HuBERT-ECG):
-        500 Hz, FIR bandpass 0.05-47 Hz (151 taps, filtfilt), per-lead min-max to [-1, 1] over the 10 s record,
-        5 s crop, 12 leads flattened lead by lead (12*2500), scipy.signal.decimate by 5 -> 12*500 = 6000 samples.
-        lead order is the standard I..V6 (their repo does not fix it, data-specific). no attention mask (none for full crops).
-stmem   ST-MEM ViT-B/75, 768-d: forward_encoding (mean over leads and patch tokens, then final norm = the encoder output
-        their fine-tune head sits on). one 9 s window (2250 samples at 250 Hz) at offset 0.5 s (125 samples), the middle one
-        of the three equally spaced crops (offsets 0, 125, 250) in their eval_transforms. preprocessing per
-        configs/downstream/st_mem.yaml + util/transforms.py (github.com/bakqui/ST-MEM): 250 Hz, crop, Butterworth order 5
-        zero-phase highpass 0.67 Hz then lowpass 40 Hz, one z-score over the whole (12, T) array (axis -1, -2, not per lead).
-        signal resampled 500 -> 250 Hz by resample_poly in load_signal (they use FFT resample; filter at 40 Hz makes it immaterial).
+ECG-FM and HuBERT-ECG base average frames within each five-second window,
+then average the windows. HuBERT uses last_hidden_state without an attention
+mask, following the two crops in evaluate.py. ST-MEM ViT-B/75 uses the
+middle nine-second crop and pools lead and patch tokens in forward_encoding.
 """
 import argparse, os, sys, time
 import numpy as np, torch
@@ -43,10 +34,13 @@ def load_ecgfm(device="cpu"):
 
 
 def preprocess(x):
-    """x (12, T) mV -> per-lead z-score over the full 10 s record, constant leads zeroed.
-    matches ECG-FM infer_quickstart.ipynb: HandleConstantLeads('zero') -> Standardize() -> SegmentNonoverlapping(2500);
-    Standardize = (x - mean) / (std + 1e-8) per lead over time (ecg-transform 0.1.3, ecg_transform/t/scale.py).
-    returns (z, bad) where bad = record had non-finite values or an all-zero lead set."""
+    """Standardise each lead of a (12, T) mV recording before splitting it into windows.
+
+    ECG-FM infer_quickstart.ipynb zeros constant leads and divides centred
+    values by std + 1e-8 (ecg-transform 0.1.3, ecg_transform/t/scale.py).
+    Return float32 samples and a flag indicating all zeros after replacing
+    nonfinite values. The dataset separately flags nonfinite input.
+    """
     x = np.nan_to_num(x.astype(np.float64), nan=0.0, posinf=0.0, neginf=0.0)
     bad = not np.any(x)
     const = np.ptp(x, axis=1) == 0
@@ -62,11 +56,17 @@ def load_hubert(device="cpu"):
     return model.to(device).eval()
 
 
-_HUBERT_FIR = firwin(151, [0.05, 47], pass_zero=False, fs=500)  # biosppy FIR: order 0.3*500 = 150 -> 151 taps
+_HUBERT_FIR = firwin(151, [0.05, 47], pass_zero=False, fs=500)  # BioSPPy order 0.3 × 500 gives 151 taps
 
 
 def preprocess_hubert(x):
-    """x (12, 5000) mV at 500 Hz -> ((2, 6000) float32, bad); (12, 2500) gives (1, 6000). see module docstring."""
+    """Convert 12 leads at 500 Hz to one or two float32 windows of 6000 samples.
+
+    Follow ecg_preprocessing and dataset.py in github.com/Edoar-do/HuBERT-ECG.
+    Filter the full input at 0.05–47 Hz and scale each lead to [−1, 1] before
+    splitting. Flatten each 2500-sample window in standard lead order before
+    decimating by five. The second return value flags nonfinite or all-zero input.
+    """
     bad = (not np.isfinite(x).all()) or (not np.any(x))
     x = np.nan_to_num(x.astype(np.float64))
     x = filtfilt(_HUBERT_FIR, [1.0], x, axis=1)
@@ -78,7 +78,7 @@ def preprocess_hubert(x):
 
 @torch.no_grad()
 def embed_hubert(model, z, device):
-    """z (B, nw, 6000) -> (B, 768)"""
+    """Pool (batch, windows, 6000) inputs into one 768-vector per recording."""
     B, nw = z.shape[:2]
     h = model(z.reshape(B * nw, -1).to(device)).last_hidden_state.mean(1)
     return h.reshape(B, nw, -1).mean(1).float().cpu().numpy()
@@ -98,7 +98,14 @@ _ST_LP = butter(5, 40, btype="lowpass", fs=250, output="sos")
 
 
 def preprocess_stmem(x):
-    """x (12, 2500) mV at 250 Hz -> ((12, 2250) float32, bad). see module docstring."""
+    """Return a float32 (12, 2250) crop and a flag for nonfinite or all-zero input.
+
+    Use offset 125 of the three evaluation offsets (0, 125, 250) at 250 Hz.
+    Apply fifth-order zero-phase Butterworth filters at 0.67 and 40 Hz, then
+    standardise all leads together. See configs/downstream/st_mem.yaml and
+    util/transforms.py in github.com/bakqui/ST-MEM. Here load_signal uses
+    polyphase resampling from 500 Hz instead of FFT resampling.
+    """
     bad = (not np.isfinite(x).all()) or (not np.any(x))
     x = np.nan_to_num(x.astype(np.float64))[:, 125:125 + 2250]
     x = sosfiltfilt(_ST_LP, sosfiltfilt(_ST_HP, x))
@@ -109,7 +116,7 @@ def preprocess_stmem(x):
 
 @torch.no_grad()
 def embed_stmem(model, z, device):
-    """z (B, 12, 2250) -> (B, 768)"""
+    """Encode (batch, 12, 2250) crops as 768 features per recording."""
     return model.forward_encoding(z.to(device)).float().cpu().numpy()
 
 
@@ -119,7 +126,7 @@ class _DS(torch.utils.data.Dataset):
     def __len__(self): return len(self.paths)
     def __getitem__(self, i):
         raw = load_signal(self.paths[i], fs_out=self.fs, seconds=self.seconds)
-        if self.pad_after: raw[:, round(self.pad_after * self.fs):] = 0  # mimic a short code-test record after load_signal
+        if self.pad_after: raw[:, round(self.pad_after * self.fs):] = 0  # simulate CODE-test padding after resampling
         bad = (not np.isfinite(raw).all()) or (not np.any(raw))
         z, b = self.prep(raw)
         return torch.from_numpy(z), bad or b
@@ -127,7 +134,7 @@ class _DS(torch.utils.data.Dataset):
 
 @torch.no_grad()
 def embed_batch(model, z, device):
-    """z (B, 12, 5000) preprocessed -> (B, 768) numpy; (B, 12, 2500) = first window only"""
+    """Pool one or two 2500-sample windows per ECG into a NumPy array of shape (batch, 768)."""
     B, nw = z.shape[0], z.shape[2] // 2500
     halves = torch.cat([z[:, :, i:i + 2500] for i in range(0, z.shape[2], 2500)]).to(device)
     f = model.extract_features(source=halves, padding_mask=None, mask=False)["x"].mean(1)
@@ -136,9 +143,12 @@ def embed_batch(model, z, device):
 
 @torch.no_grad()
 def embed_layers(model, z, device, layers=LAYERS):
-    """same pooling as embed_batch for several taps in one pass -> (B, len(layers), 768).
-    taps: "cnn" = post_extract_proj output (encoder input, before conv_pos and the encoder layer_norm), k = output of transformer layer k
-    (post-LN encoder: layer 12 output is the final x, no extra norm, so L12 == embed_batch)."""
+    """Return ECG-FM features of shape (batch, len(layers), 768) in one pass.
+
+    The cnn output is post_extract_proj, before conv_pos and encoder layer
+    normalisation. Layer k is the output of block k. The post-norm encoder
+    needs no extra normalisation at L12, so it matches embed_batch.
+    """
     B, nw, got, hs = z.shape[0], z.shape[2] // 2500, {}, []
     for t in layers:
         mod = model.post_extract_proj if t == "cnn" else model.encoder.layers[t - 1]
@@ -153,9 +163,12 @@ def embed_layers(model, z, device, layers=LAYERS):
 
 @torch.no_grad()
 def embed_layers_hubert(model, z, device, layers=LAYERS):
-    """z (B, 2, 6000) -> (B, len(layers), 768), pooling as embed_hubert. taps index hidden_states: "cnn" = hidden_states[0] = encoder input
-    (feature projection + conv positional embedding, then the encoder layer_norm; HuBERT-base is post-LN so this norm precedes block 1),
-    k = output of transformer block k (hidden_states[12] is last_hidden_state exactly, no extra norm)."""
+    """Pool HuBERT hidden states into (batch, len(layers), 768) as in embed_hubert.
+
+    The cnn entry is hidden_states[0], after projection, positional convolution
+    and layer normalisation. Index k returns block k. In this post-norm model
+    hidden_states[12] equals last_hidden_state.
+    """
     B, nw = z.shape[:2]
     hs = model(z.reshape(B * nw, -1).to(device), output_hidden_states=True).hidden_states
     f = torch.stack([hs[0 if t == "cnn" else t].mean(1) for t in layers], 1)
@@ -164,10 +177,13 @@ def embed_layers_hubert(model, z, device, layers=LAYERS):
 
 @torch.no_grad()
 def embed_layers_stmem(model, z, device, layers=("patch",) + tuple(LAYERS[1:])):
-    """z (B, 12, 2250) -> (B, len(layers), 768), pooled as forward_encoding: drop the two SEP tokens per lead, mean over leads and patch tokens.
-    taps: "patch" = to_patch_embedding output (before positional / lead / SEP embeddings, so no SEP to drop), k = output of block k-1 (blocks are
-    pre-norm residual, outputs unnormalised). final self.norm is applied only to k = 12, as forward_encoding does (so L12 == embed_stmem);
-    L2..L10 and patch are pre-norm."""
+    """Pool ST-MEM crops of shape (batch, 12, 2250) into (batch, len(layers), 768).
+
+    The patch output precedes position, lead and SEP embeddings. For layer k,
+    take block k−1 and omit both SEP tokens per lead before averaging over
+    leads and patches. These blocks use pre-norm. Only L12 gets the final
+    normalisation used by forward_encoding.
+    """
     got, hs = {}, []
     for t in layers:
         mod = model.to_patch_embedding if t == "patch" else getattr(model, f"block{t - 1}")
@@ -185,7 +201,7 @@ LAYER_FN = {"ecgfm": embed_layers, "hubert": embed_layers_hubert, "stmem": embed
 FIRST_TAP = {"ecgfm": "cnn", "hubert": "cnn", "stmem": "patch"}
 
 
-# name -> (loader, input fs, prep(raw) -> (array, bad), embed(model, batch, device))
+# loader, sample rate, preprocessing function and batch encoder
 MODELS = {
     "ecgfm": (load_ecgfm, 500, preprocess, embed_batch),
     "hubert": (load_hubert, 500, preprocess_hubert, embed_hubert),
@@ -194,9 +210,17 @@ MODELS = {
 
 
 def embed_dataset(dataset, model_name="ecgfm", batch=64, device=None, workers=4, layers=None, pad_after=None, w5=False, subset=False):
-    """pad_after (s): zero the signal after that time, outputs get the suffix -pad7 (7.336 s = 3668 samples at 500 Hz, what a 2934-sample
-    400 Hz code-test record is after load_signal). w5: first 5 s window only (ecgfm, hubert), normalised over those 5 s, suffix -w5.
-    subset: only test_rows, file holds just those rows. layers (e.g. ["cnn", 2, 12], stmem "patch" instead of "cnn"): one pass, writes {model}-cnn_{dataset}.npy, {model}-L2_{dataset}.npy, ..."""
+    """Write one array per requested layer and return the first output path.
+
+    Use cnn (patch for ST-MEM) or one-based block numbers in layers.
+    Requesting cnn and 2 writes {model}-cnn_{dataset}.npy and
+    {model}-L2_{dataset}.npy. Any existing output skips the whole request.
+
+    pad_after is in seconds. At 500 Hz, 7.336 s keeps 3668 samples, matching
+    2934 samples at 400 Hz after resampling. The suffix uses whole seconds
+    (-pad7). With w5, ECG-FM and HuBERT normalise only the first five seconds
+    (-w5). With subset, output rows follow test_rows rather than the full index.
+    """
     sfx = (f"-pad{int(pad_after)}" if pad_after else "") + ("-w5" if w5 else "")
     names = [f"{model_name}-{t if isinstance(t, str) else f'L{t}'}{sfx}" for t in layers] if layers else [model_name + sfx]
     assert not w5 or model_name != "stmem", "stmem needs a 9 s window"
@@ -219,7 +243,7 @@ def embed_dataset(dataset, model_name="ecgfm", batch=64, device=None, workers=4,
     emb = np.concatenate(res).astype(np.float32)
     os.makedirs(os.path.dirname(out), exist_ok=True)
     for i, o in enumerate(outs):
-        np.save(o + ".tmp.npy", emb[:, i] if layers else emb); os.replace(o + ".tmp.npy", o)  # no partial file under the final name
+        np.save(o + ".tmp.npy", emb[:, i] if layers else emb); os.replace(o + ".tmp.npy", o)  # atomic rename keeps partial arrays out of cache
     print(f"{dataset} done {emb.shape} bad(all-zero/non-finite)={nbad} -> {out}")
     return out
 

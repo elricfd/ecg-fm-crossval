@@ -1,9 +1,11 @@
-"""linear probes on frozen embeddings, ptb-xl -> chapman.
-train ptb-xl strat_fold 1-8, pick C per label by fold-9 auroc, refit scaler + probe on folds 1-9,
-test on fold 10 (reference), on chapman's shaoxing and ningbo parts (external) and on code-test (external, 827 tracings, one per
-patient, annotated for 5 of the labels: the other labels are NaN there and never scored).
-excluded as row masks: chapman byte-identical duplicates (first kept), age under 18 (all datasets); missing age kept.
-run: .venv/bin/python -m ecgxval.probe ecgfm"""
+"""Fit logistic probes to frozen PTB-XL features and evaluate them across datasets.
+
+Train on folds 1–8, select C per label on fold 9 and refit on folds 1–9.
+Compare fold 10 with Shaoxing, Ningbo and CODE-test. Exclude patients under
+18 and duplicate Chapman recordings. Keep the first copy and records with missing age.
+
+Run python -m ecgxval.probe ecgfm from the repository root.
+"""
 import os, re, sys, warnings
 import numpy as np, pandas as pd
 from sklearn.exceptions import ConvergenceWarning
@@ -15,29 +17,28 @@ from .data import ROOT, build_index
 from .labels import NAMES
 
 CS = [1e-4, 1e-3, 1e-2, 1e-1, 1.0, 10.0]
-MIN_POS = 20  # fewer positives in a test set: label not scored there
+MIN_POS = 20
 N_BOOT = 1000
-CODE = "codetest"  # test set annotated for a label subset (NaN elsewhere); its macro uses the labels shared by all four sets
+CODE = "codetest"
 SEED = 0
 RESULTS = os.path.normpath(os.path.join(ROOT, "..", "results"))
 
 
 def auroc(y, s):
-    """nan when only one class is present"""
+    """Return NaN for a single class."""
     return roc_auc_score(y, s) if 0 < y.sum() < len(y) else np.nan
 
 
 def fit_probe(X, y, tr, va, cs=CS):
-    """-> (scaler + logistic regression fit on tr|va, chosen C, validation auroc at that C)"""
-    lr = lambda C: make_pipeline(StandardScaler(), LogisticRegression(alpha=1 / C, solver="lbfgs", max_iter=10000))  # sklearn 1.10: alpha = 1/C
+    """Return the scaler and probe refitted on tr | va, the selected C and its validation AUROC."""
+    lr = lambda C: make_pipeline(StandardScaler(), LogisticRegression(alpha=1 / C, solver="lbfgs", max_iter=10000))
     val = [auroc(y[va], lr(C).fit(X[tr], y[tr]).decision_function(X[va])) for C in cs]
-    best = int(np.nanargmax(val)) if np.isfinite(val).any() else len(cs) // 2  # ties: strongest regularisation
+    best = int(np.nanargmax(val)) if np.isfinite(val).any() else len(cs) // 2  # ascending C breaks ties in favour of stronger regularisation
     return lr(cs[best]).fit(X[tr | va], y[tr | va]), cs[best], val[best]
 
 
 def resamples(n, groups=None, n_boot=N_BOOT, seed=SEED):
-    """yield n_boot index arrays; depends only on n, groups and seed, so models scored on the same rows with the
-    same seed see identical resamples"""
+    """Yield index draws shared across models with the same row order, groups and seed."""
     rng = np.random.default_rng(seed)
     if groups is not None:
         order = np.argsort(groups, kind="stable")
@@ -48,8 +49,10 @@ def resamples(n, groups=None, n_boot=N_BOOT, seed=SEED):
 
 
 def boot_aurocs(Y, S, groups=None, n_boot=N_BOOT, seed=SEED):
-    """(n_boot, L) aurocs over resampled rows; with groups, whole groups (patients) are drawn.
-    all labels share each resample, so label means and differences of means stay paired"""
+    """Return AUROCs of shape (n_boot, L). Draw whole patients when groups are supplied.
+
+    All labels share each draw so macro differences stay paired.
+    """
     out = np.empty((n_boot, Y.shape[1]))
     for b, idx in enumerate(resamples(len(Y), groups, n_boot, seed)):
         out[b] = [auroc(Y[idx, j], S[idx, j]) for j in range(Y.shape[1])]
@@ -57,9 +60,13 @@ def boot_aurocs(Y, S, groups=None, n_boot=N_BOOT, seed=SEED):
 
 
 def run_probes(X, Y, tr, va, tests, names, n_boot=N_BOOT, seed=SEED):
-    """X (n, d), Y (n, L) 0/1, boolean row masks tr / va; tests = {name: (X, Y, groups or None)}.
-    -> (one row per label x test set, {test: (n_boot, L) bootstrap aurocs, nan where not scored},
-        number of convergence warnings)"""
+    """Fit one probe per binary label using training and validation masks tr and va.
+
+    X has shape (n, d) and Y has shape (n, L). Each test name maps to
+    (features, targets, groups or None). Return one row per label and test set,
+    bootstrap AUROCs by test set (n_boot, L) and the convergence warning count.
+    Unscored entries stay NaN.
+    """
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         fits = [fit_probe(X, Y[:, j], tr, va) for j in range(len(names))]
@@ -70,7 +77,7 @@ def run_probes(X, Y, tr, va, tests, names, n_boot=N_BOOT, seed=SEED):
     rows, boots = [], {}
     for t, (test, (Xt, Yt, groups)) in enumerate(tests.items()):
         S = np.column_stack([m.decision_function(Xt) for m, _, _ in fits])
-        unann = np.isnan(Yt.astype(float)).any(0)  # label not annotated in this test set
+        unann = np.isnan(Yt.astype(float)).any(0)  # any missing annotation excludes that label on this test set
         ok = (np.nansum(Yt, 0) >= MIN_POS) & ~unann
         boot = np.full((n_boot, len(names)), np.nan)
         if n_boot and ok.any():
@@ -90,8 +97,11 @@ def run_probes(X, Y, tr, va, tests, names, n_boot=N_BOOT, seed=SEED):
 
 
 def _macro(df, boots, ref, exts, name):
-    """macro rows over labels scored in ref and every ext: one row per test set, drop on ext rows (paired bootstrap).
-    independent test sets: replicate b of one is differenced against replicate b of the other"""
+    """Average labels scored in every requested set and report external changes.
+
+    Test sets resample independently. Subtract the reference estimate for
+    replicate b from the external estimate for the same replicate index.
+    """
     sets = [ref] + list(exts)
     R = {t: df[df.test_set == t].reported.values for t in sets}
     ok = np.logical_and.reduce(list(R.values()))
@@ -110,9 +120,12 @@ def _macro(df, boots, ref, exts, name):
 
 
 def add_drop(df, boots, ref, exts):
-    """per-label drop (ext minus ref) on each ext's rows for labels scored in both, plus macro rows: MACRO:<ext> over labels
-    scored in ref and that ext (ref and ext rows), MACRO:all over labels scored in ref and all exts except CODE (when more than one),
-    MACRO:all4 over labels scored in ref and all exts including CODE (when CODE is among them)"""
+    """Add external minus reference AUROC and means over shared labels.
+
+    MACRO:<ext> pairs one external set with the reference. MACRO:all covers
+    the reference and all non-CODE sites when there are at least two.
+    MACRO:all4 also includes CODE-test when available.
+    """
     df = df.copy()
     df[["drop", "drop_lo", "drop_hi"]] = np.nan
     a = df[df.test_set == ref]
@@ -125,14 +138,14 @@ def add_drop(df, boots, ref, exts):
     core = [e for e in exts if e != CODE]
     macro = [r for e in exts for r in _macro(df, boots, ref, [e], f"MACRO:{e}")]
     if len(core) > 1:
-        macro += _macro(df, boots, ref, core, "MACRO:all")  # labels scored in ref and every non-CODE ext (the 8-label macro)
+        macro += _macro(df, boots, ref, core, "MACRO:all")
     if CODE in exts:
-        macro += _macro(df, boots, ref, exts, "MACRO:all4")  # labels scored in ref and every ext including CODE
+        macro += _macro(df, boots, ref, exts, "MACRO:all4")
     return pd.concat([df, pd.DataFrame(macro)], ignore_index=True).astype({"n_pos": "Int64"})
 
 
 def macro_agesex(df):
-    """fill agesex_auroc on macro rows: mean over that row's member labels in the same test set"""
+    """Average age and sex baseline AUROCs over each macro row’s labels in the same test set."""
     for i in df.index[df.label.str.startswith("MACRO")]:
         m = df.members[i].split(",")
         df.loc[i, "agesex_auroc"] = df[(df.test_set == df.test_set[i]) & df.label.isin(m)].agesex_auroc.mean()
@@ -140,7 +153,7 @@ def macro_agesex(df):
 
 
 def demographics(df, age_fill):
-    """(n, 2) age, female; missing age -> age_fill, missing sex -> 0.5"""
+    """Return age and female indicator columns. Replace missing values with age_fill and 0.5 respectively."""
     return np.column_stack([df.age.fillna(age_fill), df.sex.map({"M": 0.0, "F": 1.0}).fillna(0.5)]).astype(float)
 
 
@@ -218,7 +231,7 @@ def write_md(df, path, model, ref, exts, n_warn, info):
 
 
 def _excl(d, dup=None):
-    """row masks for one dataset -> keep mask and per-rule counts; age under 18 out, missing age kept, dup = bool array"""
+    """Return a keep mask and exclusion counts. Minors and duplicates can overlap. Keep unknown ages."""
     young = (d.age < 18).values
     dup = np.zeros(len(d), bool) if dup is None else dup
     return ~(young | dup), dict(n=len(d), dup=int(dup.sum()), age_lt18=int(young.sum()), removed=int((young | dup).sum()),
@@ -231,7 +244,7 @@ def main(model="ecgfm"):
     assert len(Xp) == len(pt) and len(Xc) == len(ch) and len(Xo) == len(co), (Xp.shape, len(pt), Xc.shape, len(ch), Xo.shape, len(co))
     assert np.isfinite(Xp).all() and np.isfinite(Xc).all() and np.isfinite(Xo).all(), "non-finite embeddings"
     kp, ep = _excl(pt)
-    kc, ec = _excl(ch, ch.sha256.duplicated().values)  # keep first in index order
+    kc, ec = _excl(ch, ch.sha256.duplicated().values)  # first copy in index order wins
     ko, eo = _excl(co)
     excl = dict(ptbxl=ep, chapman=ec, **{CODE: eo})
     for d, e in excl.items():
@@ -240,15 +253,15 @@ def main(model="ecgfm"):
     pid = pt.patient_id.values
     assert not set(pid[tr | va]) & set(pid[te]), "patients shared between folds 1-9 and fold 10"
     assert not set(pid[tr]) & set(pid[va]), "patients shared between folds 1-8 and fold 9"
-    Yp, Yc, Yo = pt[NAMES].values, ch[NAMES].values, co[NAMES].values.astype(float)  # Yo: NaN = label not annotated
+    Yp, Yc, Yo = pt[NAMES].values, ch[NAMES].values, co[NAMES].values.astype(float)
     ref = "ptbxl_fold10"
     cm = {f"chapman_{s}": ((ch.site == s).values & kc) for s in ("shaoxing", "ningbo")}
-    exts = list(cm) + [CODE]  # CODE last: bootstrap seeds are indexed by position, so the other sets keep their earlier resamples
-    tests = lambda P, C, O, g: {ref: (P[te], Yp[te], g), **{t: (C[m], Yc[m], None) for t, m in cm.items()}, CODE: (O[ko], Yo[ko], None)}  # one exam per patient in CODE-test
+    exts = list(cm) + [CODE]  # bootstrap seeds depend on position, so append CODE-test last to preserve earlier draws
+    tests = lambda P, C, O, g: {ref: (P[te], Yp[te], g), **{t: (C[m], Yc[m], None) for t, m in cm.items()}, CODE: (O[ko], Yo[ko], None)}
     df, boots, n_warn = run_probes(Xp, Yp, tr, va, tests(Xp, Xc, Xo, pid[te]), NAMES)
     df = add_drop(df, boots, ref, exts)
 
-    # data.py blanks ptb-xl's anonymised age (over 89), so 90 there; chapman gaps get the training median
+    # PTB-XL masks ages over 89, other datasets use training median for missing ages
     Dp, Dc, Do = demographics(pt, 90), demographics(ch, pt.age[tr | va].median()), demographics(co, pt.age[tr | va].median())
     base, _, base_warn = run_probes(Dp, Yp, tr, va, tests(Dp, Dc, Do, None), NAMES, n_boot=0)
     df = df.merge(base[["label", "test_set", "auroc"]].rename(columns={"auroc": "agesex_auroc"}), on=["label", "test_set"], how="left")
@@ -258,7 +271,7 @@ def main(model="ecgfm"):
     os.makedirs(RESULTS, exist_ok=True)
     out = os.path.join(RESULTS, f"{model}_ptbxl_to_chapman")
     df.to_csv(out + ".csv", index=False)
-    np.savez_compressed(out + "_boots.npz", **boots)  # for --compare: replicate b is the same resample for every model
+    np.savez_compressed(out + "_boots.npz", **boots)
     write_md(df, out + ".md", model, ref, exts, n_warn, dict(excl=excl))
     print(df.drop(columns="model").to_string(index=False, float_format=lambda v: f"{v:.4g}"))
     print(f"rows ptbxl {len(pt)} (train {tr.sum()}, val {va.sum()}, test {te.sum()}), chapman {len(ch)} " + ", ".join(f"{t} {m.sum()}" for t, m in cm.items()) + f", {CODE} {len(co)} (kept {ko.sum()})")
@@ -267,7 +280,7 @@ def main(model="ecgfm"):
 
 
 def _paired(D, B, models, key, tsets, ix):
-    """paired model differences in macro auroc (labels ix, macro row `key`) per test set; same resample indices for every model"""
+    """Compute paired macro AUROC differences using the same bootstrap indices for each model."""
     pr = lambda x: (np.percentile(x, 2.5), np.percentile(x, 97.5))
     mac = lambda m, t: D[m][(D[m].label == key) & (D[m].test_set == t)].auroc.iloc[0]
     return [dict(kind="paired", model=f"{a} - {b}", label=key, test_set=t, auroc=mac(a, t) - mac(b, t),
@@ -276,7 +289,7 @@ def _paired(D, B, models, key, tsets, ix):
 
 
 def _tables(out, models, key, tsets, ref, paired):
-    """drop table (rows models) and paired-difference table (rows model pairs) for one macro key"""
+    """Format site changes by model and paired differences by model pair."""
     ext = [t for t in tsets if t != ref]
     L = ["Change from PTB-XL fold 10", "", *_hdr("model", ext)]
     L += [f"| {m} | " + " | ".join(_cell(out, m, key, t, "drop", "drop_lo", "drop_hi") for t in ext) + " |" for m in models]
@@ -286,10 +299,11 @@ def _tables(out, models, key, tsets, ref, paired):
 
 
 def compare(models, name="compare", intro=(), last=()):
-    """results/compare.{md,csv}: per label and test set auroc side by side, macro, macro drop, and paired model differences in macro
-    auroc (same resample indices: same seed, same rows). two macros when CODE is a test set: MACRO:all over the labels scored in the
-    other sets (8) and MACRO:all4 over the labels scored in all sets (CODE annotates 5 labels, MIN_POS leaves 3).
-    intro: extra paragraphs after the first; last: models for a short last-layer reference section (macro, drop, paired)"""
+    """Write per-label scores, macro changes and paired comparisons to results/{name}.csv and .md.
+
+    Use intro for extra paragraphs and last for the optional last-layer reference table.
+    The paired intervals require matching row order and bootstrap seeds across models.
+    """
     ref = "ptbxl_fold10"
     D = {m: pd.read_csv(os.path.join(RESULTS, f"{m}_ptbxl_to_chapman.csv")) for m in models}
     B = {m: np.load(os.path.join(RESULTS, f"{m}_ptbxl_to_chapman_boots.npz")) for m in models}
@@ -356,14 +370,14 @@ def compare(models, name="compare", intro=(), last=()):
 
 
 def val_macro(m):
-    """mean fold-9 validation auroc (best C per label) over the labels in the macro set; no test data involved"""
+    """Average fold 9 AUROCs over the shared labels, using the best C for each label."""
     d = pd.read_csv(os.path.join(RESULTS, f"{m}_ptbxl_to_chapman.csv"))
     mem = d[d.label == "MACRO:all"].members.iloc[0].split(",")
     return d[(d.test_set == "ptbxl_fold10") & d.label.isin(mem)].val_auroc.mean()
 
 
 def taps(prefix):
-    """probed taps of a model, e.g. hubert -> [hubert-cnn, hubert-L2, ...] in depth order; -w5 / -pad7 variants left out"""
+    """List available outputs in depth order, excluding -w5 and -pad7 variants."""
     ms = [re.fullmatch(rf"{prefix}-(cnn|patch|L(\d+))_ptbxl_to_chapman\.csv", f) for f in os.listdir(RESULTS)]
     return [m[0][:-len("_ptbxl_to_chapman.csv")] for m in sorted(filter(None, ms), key=lambda m: int(m[2] or -1))]
 
@@ -374,7 +388,7 @@ def chosen(prefix):
 
 
 def layers_report(prefix):
-    """results/{prefix}_layers.{md,csv}: every tap side by side plus the validation-chosen tap"""
+    """Compare layers and report the fold 9 choice in results/{prefix}_layers.{md,csv}."""
     ts = taps(prefix)
     compare(ts, f"{prefix}_layers")
     best, v = chosen(prefix)
@@ -385,7 +399,7 @@ def layers_report(prefix):
 
 
 def compare_chosen():
-    """results/compare.{md,csv}: every model at its validation-chosen tap, last-layer numbers as a reference section"""
+    """Compare selected layers with last-layer results in results/compare.{md,csv}."""
     ch = {p: chosen(p) for p in ("ecgfm", "hubert", "stmem")}
     intro = ["PTB-XL fold 9 determined the layer for each model. Mean validation AUROC was "
              + ", ".join(f"[{b}]({p}_layers.md) {v[b]:.3f}" for p, (b, v) in ch.items()) + "."]
@@ -396,5 +410,5 @@ if __name__ == "__main__":
     if sys.argv[1:2] == ["--layers"]: layers_report(sys.argv[2])
     elif sys.argv[1:2] == ["--compare-chosen"]: compare_chosen()
     elif sys.argv[1:2] == ["--compare"]: compare(sys.argv[2:])
-    elif sys.argv[1:2] == ["--compare-as"]: compare(sys.argv[3:], sys.argv[2])  # --compare-as NAME models...: results/NAME.{md,csv}
+    elif sys.argv[1:2] == ["--compare-as"]: compare(sys.argv[3:], sys.argv[2])  # custom output basename in results/
     else: main(*sys.argv[1:2])

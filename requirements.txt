@@ -4,7 +4,7 @@ scipy==1.18.1
 scikit-learn==1.10.0
 torch==2.15.0
 wfdb==6.3.0
-# ecg-fm loader; fairseq_signals breaks on transformers 5
+# fairseq_signals requires transformers below 5 for ECG-FM
 fairseq_signals @ git+https://github.com/Jwoo5/fairseq-signals.git@6ffdec72fcb3c42b162ccf98e3e0842ab75d9f7b
 transformers==4.57.6
 omegaconf==2.3.1
